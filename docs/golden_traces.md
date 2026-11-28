@@ -132,3 +132,96 @@ bids  103: order 5 (2), filled 1 of 3
 ```
 
 Totals: 25 events (#1 to #25), `match_id` 1 to 4. The book is not crossed.
+
+## Trace 2: reduce keeps priority, replace loses it, IOC, price improvement
+
+It pins: a reduce keeps the order's place in the queue; a replace at the same price and size
+goes to the back of the queue; a replace that does not cross gives `PUB OrderReplaced`;
+a buy fills at the makers' price below its limit; an IOC remainder is canceled with no public event.
+
+Configuration: the default `VenueConfig` (continuous trading, `session_unique`).
+
+### Commands
+
+```
+seq 1  SubmitLimit id 1  Sell 5 @ 101 GTC
+seq 2  SubmitLimit id 2  Sell 5 @ 101 GTC
+seq 3  SubmitLimit id 3  Sell 5 @ 101 GTC
+seq 4  Reduce      id 1  new total 2
+seq 5  Replace     old id 2, new id 4, price 101, new total 5, GTC
+seq 6  SubmitLimit id 5  Buy 14 @ 102 IOC
+```
+
+Queue at 101 after seq 3: order 1, then order 2, then order 3.
+
+### Expected events
+
+Read SPEC §6.2 "Reduce, accepted" and "Replace, accepted" before seq 4 and seq 5.
+
+```
+seq 1  SubmitLimit id 1  Sell 5 @ 101 GTC
+  #1  PRV OrderAccepted{order 1, Sell, 101, qty 5, Gtc}
+  #2  PUB AddOrder{order 1, Sell, 101, qty 5}
+
+seq 2  SubmitLimit id 2  Sell 5 @ 101 GTC
+  #3  PRV OrderAccepted{order 2, Sell, 101, qty 5, Gtc}
+  #4  PUB AddOrder{order 2, Sell, 101, qty 5}
+
+seq 3  SubmitLimit id 3  Sell 5 @ 101 GTC
+  #5  PRV OrderAccepted{order 3, Sell, 101, qty 5, Gtc}
+  #6  PUB AddOrder{order 3, Sell, 101, qty 5}
+
+  Book after seq 3:  asks  101: order 1 (5), order 2 (5), order 3 (5)
+
+seq 4  Reduce id 1, new total 2
+          new leaves = new total 2 - filled 0 = 2; removed = old leaves 5 - new leaves 2 = 3.
+  #7  PRV OrderReduced{order 1, new total 2, leaves 2, removed 3}
+  #8  PUB OrderCanceled{order 1, canceled 3}
+                                   -- new leaves > 0: OrderCanceled, not OrderDeleted
+                                   -- a reduce keeps the priority: order 1 stays first
+
+  Book after seq 4:  asks  101: order 1 (2), order 2 (5), order 3 (5)
+
+seq 5  Replace old id 2, new id 4, price 101, new total 5, GTC
+          leaves = new total 5 - filled 0 = 5. No bid in the book: it cannot trade,
+          and it is GTC, so SPEC §6.2 Replace step 3.
+  #9  PRV OrderReplaced{old 2, new 4, price 101, new total 5, leaves 5}
+  #10 PUB OrderReplaced{old 2, new 4, price 101, qty 5}
+                                   -- qty = leaves; order 2 is now terminal
+                                   -- order 4 gets a new priority: back of the queue at 101
+
+  Book after seq 5:  asks  101: order 1 (2), order 3 (5), order 4 (5)
+
+seq 6  SubmitLimit id 5  Buy 14 @ 102 IOC
+  #11 PRV OrderAccepted{order 5, Buy, 102, qty 14, Ioc}
+
+  Fill 1: order 1 first (the reduce kept its place). qty = min(14, 2) = 2 @ 101; match 1.
+          After: order 1 leaves 0; order 5 leaves 12.
+  #12 PRV OrderExecuted{order 1, match 1, 101, qty 2, leaves 0, Maker}
+  #13 PRV OrderExecuted{order 5, match 1, 101, qty 2, leaves 12, Taker}
+                                   -- price improvement: 101, not the limit 102
+  #14 PUB OrderExecuted{order 1, match 1, qty 2}
+  #15 PUB Trade{match 1, 101, qty 2, aggressor Buy}
+
+  Fill 2: order 3, before order 4 (the replace lost its place). qty = min(12, 5) = 5 @ 101; match 2.
+          After: order 3 leaves 0; order 5 leaves 7.
+  #16 PRV OrderExecuted{order 3, match 2, 101, qty 5, leaves 0, Maker}
+  #17 PRV OrderExecuted{order 5, match 2, 101, qty 5, leaves 7, Taker}
+  #18 PUB OrderExecuted{order 3, match 2, qty 5}
+  #19 PUB Trade{match 2, 101, qty 5, aggressor Buy}
+
+  Fill 3: order 4. qty = min(7, 5) = 5 @ 101; match 3.
+          After: order 4 leaves 0; order 5 leaves 2.
+  #20 PRV OrderExecuted{order 4, match 3, 101, qty 5, leaves 0, Maker}
+  #21 PRV OrderExecuted{order 5, match 3, 101, qty 5, leaves 2, Taker}
+  #22 PUB OrderExecuted{order 4, match 3, qty 5}
+  #23 PUB Trade{match 3, 101, qty 5, aggressor Buy}
+
+  No ask is left: the fills stop with taker leaves 2.
+  #24 PRV OrderCanceled{order 5, canceled 2, IocRemainder}
+                                   -- IOC remainder: private only; order 5 never rests (D2)
+
+  Book after seq 6:  empty
+```
+
+Totals: 24 events (#1 to #24), `match_id` 1 to 3. The book is not crossed.
