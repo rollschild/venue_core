@@ -234,6 +234,7 @@ It pins:
 - A reduce to exactly the filled quantity: leaves 0, `PUB OrderDeleted`, and the order leaves the book (SPEC §5).
 - A later command shows that the order is gone.
 - A cancel of a partly filled order: the canceled quantity is the leaves, not the total.
+- A replace that cannot trade, on a partly filled order: `PUB OrderReplaced` carries the leaves (new total − filled), not the total.
 
 Configuration: the default `VenueConfig` (continuous trading, `session_unique`).
 
@@ -248,6 +249,9 @@ seq 5  Cancel      id 1
 seq 6  SubmitLimit id 3  Buy  5 @ 99 GTC
 seq 7  SubmitLimit id 4  Sell 2 @ 99 GTC
 seq 8  Cancel      id 3
+seq 9  SubmitLimit id 5  Buy  6 @ 98 GTC
+seq 10 SubmitLimit id 6  Sell 1 @ 98 GTC
+seq 11 Replace     old id 5, new id 7, price 97, new total 4, GTC
 ```
 
 ### Expected events
@@ -304,9 +308,36 @@ seq 7  SubmitLimit id 4  Sell 2 @ 99 GTC
 seq 8  Cancel id 3
   #20 PRV OrderCanceled{order 3, canceled 3, User}
   #21 PUB OrderDeleted{order 3}
+
+seq 9  SubmitLimit id 5  Buy 6 @ 98 GTC
+  #22 PRV OrderAccepted{order 5, Buy, 98, qty 6, Gtc}
+  #23 PUB AddOrder{order 5, Buy, 98, qty 6}
+
+seq 10 SubmitLimit id 6  Sell 1 @ 98 GTC
+  #24 PRV OrderAccepted{order 6, Sell, 98, qty 1, Gtc}
+
+  Fill 1: order 5 @ 98. qty = min(1, 6) = 1; match 3. After: order 5 leaves 5; order 6 leaves 0.
+  #25 PRV OrderExecuted{order 5, match 3, 98, qty 1, leaves 5, Maker}
+  #26 PRV OrderExecuted{order 6, match 3, 98, qty 1, leaves 0, Taker}
+  #27 PUB OrderExecuted{order 5, match 3, qty 1}
+  #28 PUB Trade{match 3, 98, qty 1, aggressor Sell}
+
+  Book after seq 10: asks  none
+                     bids   98: order 5 (total 6, filled 1, leaves 5)
+
+seq 11 Replace old id 5, new id 7, price 97, new total 4, GTC
+          Order 7: Buy, filled 1 (from order 5), leaves = 4 - 1 = 3.
+          No ask: it cannot trade, and it is GTC, so SPEC §6.2 Replace step 3.
+  #29 PRV OrderReplaced{old 5, new 7, price 97, new total 4, leaves 3}
+  #30 PUB OrderReplaced{old 5, new 7, price 97, qty 3}
+                                   -- qty = leaves 3, not the new total 4: the filled 1 already traded
+                                   -- order 7 rests at 97 with a new priority; no AddOrder
+
+  Book after seq 11: asks  none
+                     bids   97: order 7 (total 4, filled 1, leaves 3)
 ```
 
-Totals: 8 commands, 21 events (#1 to #21), `match_id` 1 to 2. The book is empty at the end.
+Totals: 11 commands, 30 events (#1 to #30), `match_id` 1 to 3. One bid rests at the end.
 
 ## Trace 3: every reject in SPEC §3
 
