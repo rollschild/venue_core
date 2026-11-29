@@ -169,7 +169,7 @@ struct PublicOrderReplaced {
     OrderId old_order_id;
     OrderId new_order_id;
     Price price;
-    Quantity total_quantity;
+    Quantity quantity;
     friend bool operator==(const PublicOrderReplaced&,
                            const PublicOrderReplaced&) = default;
 };

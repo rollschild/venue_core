@@ -126,19 +126,175 @@ Disposition Oracle::handle(const Cancel& command) {
     return Disposition::Accepted;
 }
 
-// A stub. Remove the NOLINT line when the body uses the state.
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-Disposition Oracle::handle(const Reduce& /*command*/) {
-    // TODO (trace 2): SPEC §3 Reduce checks, then SPEC §6.2 Reduce.
-    return Disposition::Rejected;
+Disposition Oracle::handle(const Reduce& command) {
+    // SPEC §3 Reduce checks, then SPEC §6.2 Reduce.
+    if (!sequence_in_order(command.command_sequence)) {
+        emit(EventChannel::PrivateOrder,
+             CancelRejected{
+                 .command_sequence = command.command_sequence,
+                 .order_id = command.order_id,
+                 .reason = RejectReason::NonMonotonicCommandSequence});
+        return Disposition::Rejected;
+    }
+
+    last_command_sequence_ = command.command_sequence;
+
+    auto it = std::ranges::find_if(live_, [&command](const auto& live_order) {
+        return live_order.id == command.order_id;
+    });
+    if (it == live_.end()) {
+        emit(EventChannel::PrivateOrder,
+             CancelRejected{.command_sequence = command.command_sequence,
+                            .order_id = command.order_id,
+                            .reason = RejectReason::UnknownOrTerminalOrderId});
+        return Disposition::Rejected;
+    }
+
+    if (command.new_total_quantity < it->filled or
+        command.new_total_quantity >= it->total) {
+        emit(EventChannel::PrivateOrder,
+             CancelRejected{.command_sequence = command.command_sequence,
+                            .order_id = command.order_id,
+                            .reason = RejectReason::InvalidReduction});
+        return Disposition::Rejected;
+    }
+
+    const auto old_leaves = it->leaves;
+    it->leaves = command.new_total_quantity - it->filled;
+    it->total = command.new_total_quantity;
+
+    const auto removed_quantity = old_leaves - it->leaves;
+
+    emit(EventChannel::PrivateOrder,
+         OrderReduced{.order_id = command.order_id,
+                      .new_total_quantity = command.new_total_quantity,
+                      .leaves = it->leaves,
+                      .removed_quantity = removed_quantity});
+
+    if (it->leaves > Quantity{0}) {
+        emit(EventChannel::PublicMarket,
+             PublicOrderCanceled{.order_id = command.order_id,
+                                 .canceled_quantity = removed_quantity});
+    } else {
+        live_.erase(it);
+        emit(EventChannel::PublicMarket,
+             PublicOrderDeleted{.order_id = command.order_id});
+    }
+
+    return Disposition::Accepted;
 }
 
-// A stub. Remove the NOLINT line when the body uses the state.
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-Disposition Oracle::handle(const Replace& /*command*/) {
-    // TODO (traces 2 and 4): SPEC §3 Replace checks, then SPEC §6.2
+Disposition Oracle::handle(const Replace& command) {
+    // SPEC §3 Replace checks, then SPEC §6.2
     // Replace.
-    return Disposition::Rejected;
+    if (!sequence_in_order(command.command_sequence)) {
+        emit(EventChannel::PrivateOrder,
+             ReplaceRejected{
+                 .command_sequence = command.command_sequence,
+                 .old_order_id = command.old_order_id,
+                 .new_order_id = command.new_order_id,
+                 .reason = RejectReason::NonMonotonicCommandSequence});
+        return Disposition::Rejected;
+    }
+
+    last_command_sequence_ = command.command_sequence;
+
+    auto it = std::ranges::find_if(live_, [&command](const auto& live_order) {
+        return live_order.id == command.old_order_id;
+    });
+    if (it == live_.end()) {
+        emit(EventChannel::PrivateOrder,
+             ReplaceRejected{.command_sequence = command.command_sequence,
+                             .old_order_id = command.old_order_id,
+                             .new_order_id = command.new_order_id,
+                             .reason = RejectReason::UnknownOrTerminalOrderId});
+        return Disposition::Rejected;
+    }
+
+    if (!id_is_fresh(command.new_order_id)) {
+        const RejectReason reason = config_.id_policy == IdPolicy::SessionUnique
+                                        ? RejectReason::DuplicateReplacementId
+                                        : RejectReason::NonIncreasingOrderId;
+        emit(EventChannel::PrivateOrder,
+             ReplaceRejected{.command_sequence = command.command_sequence,
+                             .old_order_id = command.old_order_id,
+                             .new_order_id = command.new_order_id,
+                             .reason = reason});
+        return Disposition::Rejected;
+    }
+
+    if (!price_in_collar(command.new_price)) {
+        emit(EventChannel::PrivateOrder,
+             ReplaceRejected{.command_sequence = command.command_sequence,
+                             .old_order_id = command.old_order_id,
+                             .new_order_id = command.new_order_id,
+                             .reason = RejectReason::InvalidPrice});
+        return Disposition::Rejected;
+    }
+    if (!quantity_valid(command.new_total_quantity)) {
+        emit(EventChannel::PrivateOrder,
+             ReplaceRejected{.command_sequence = command.command_sequence,
+                             .old_order_id = command.old_order_id,
+                             .new_order_id = command.new_order_id,
+                             .reason = RejectReason::InvalidQuantity});
+        return Disposition::Rejected;
+    }
+    if (command.new_total_quantity <= it->filled) {
+        emit(EventChannel::PrivateOrder,
+             ReplaceRejected{
+                 .command_sequence = command.command_sequence,
+                 .old_order_id = command.old_order_id,
+                 .new_order_id = command.new_order_id,
+                 .reason = RejectReason::ReplacementBelowFilledQuantity});
+        return Disposition::Rejected;
+    }
+    if (command.tif == TimeInForce::Ioc and phase_ == TradingPhase::PreOpen) {
+        emit(EventChannel::PrivateOrder,
+             ReplaceRejected{.command_sequence = command.command_sequence,
+                             .old_order_id = command.old_order_id,
+                             .new_order_id = command.new_order_id,
+                             .reason = RejectReason::IocInAuction});
+        return Disposition::Rejected;
+    }
+
+    used_ids_.push_back(command.new_order_id);
+    highest_accepted_id_ = command.new_order_id;
+    const auto new_leaves = command.new_total_quantity - it->filled;
+    const LiveOrder new_order{.id = command.new_order_id,
+                              .side = it->side,
+                              .price = command.new_price,
+                              .total = command.new_total_quantity,
+                              .filled = it->filled,
+                              .leaves = new_leaves,
+                              .priority = PrioritySequence{0}};
+    // Old order leaves the books first, so the new order cannot trade with it.
+    // Old ID is terminal.
+    live_.erase(it);
+    // the replaced ID stays in `used_ids_` so that it's not reused again
+    emit(EventChannel::PrivateOrder,
+         OrderReplaced{.old_order_id = command.old_order_id,
+                       .new_order_id = command.new_order_id,
+                       .price = command.new_price,
+                       .new_total_quantity = command.new_total_quantity,
+                       .leaves = new_leaves});
+
+    if (best_maker(new_order.side, new_order.price) != live_.end() or
+        command.tif == TimeInForce::Ioc) {
+        emit(EventChannel::PublicMarket,
+             PublicOrderDeleted{.order_id = command.old_order_id});
+
+        match(new_order, command.tif);
+    } else {
+        emit(EventChannel::PublicMarket,
+             PublicOrderReplaced{.old_order_id = command.old_order_id,
+                                 .new_order_id = command.new_order_id,
+                                 .price = command.new_price,
+                                 .quantity = new_leaves});
+
+        insert_to_book(new_order);
+    }
+
+    return Disposition::Accepted;
 }
 
 // A stub. Remove the NOLINT line when the body uses the state.
@@ -265,12 +421,16 @@ void Oracle::match(LiveOrder taker, TimeInForce tif) {
  *   1. assigns the priority, which is the order's place in the queue at its
  * price;
  *   2. adds the order to live_, so best_maker can find it from now on;
- *   3. announces it on the public channel with leaves, not total.
  */
-void Oracle::rest(LiveOrder order) {
+void Oracle::insert_to_book(LiveOrder order) {
     order.priority = PrioritySequence{next_priority_};
     ++next_priority_;
     live_.push_back(order);
+}
+
+void Oracle::rest(LiveOrder order) {
+    insert_to_book(order);
+    // announces it on the public channel with leaves, not total.
     emit(EventChannel::PublicMarket, PublicAddOrder{
                                          .order_id = order.id,
                                          .side = order.side,

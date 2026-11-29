@@ -57,6 +57,25 @@ SubmitLimit submit(CommandSequence sequence, OrderId id, Side side, Price price,
             .tif = tif};
 }
 
+// One Reduce line of a golden trace.
+Reduce reduce(CommandSequence sequence, OrderId id, Quantity new_total) {
+    return {.command_sequence = sequence,
+            .order_id = id,
+            .new_total_quantity = new_total};
+}
+
+// One Replace line of a golden trace.
+Replace replace(CommandSequence sequence, OrderId old_id, OrderId new_id,
+                Price new_price, Quantity new_total,
+                TimeInForce tif = TimeInForce::Gtc) {
+    return {.command_sequence = sequence,
+            .old_order_id = old_id,
+            .new_order_id = new_id,
+            .new_price = new_price,
+            .new_total_quantity = new_total,
+            .tif = tif};
+}
+
 }  // namespace
 
 TEST_CASE("oracle: a submit on an empty book rests and is announced",
@@ -344,4 +363,174 @@ TEST_CASE("oracle: golden trace 1, a sweep at maker prices",
 
     // Book after seq 5: order 5 only.
     CHECK(oracle.live_orders() == 1);
+}
+
+TEST_CASE("oracle: golden trace 2, reduce keeps priority, replace loses it",
+          "[oracle][golden]") {
+    // docs/golden_traces.md, trace 2. Copy each list from the document.
+    testing::Oracle oracle;
+
+    // seq 1: Sell 5 @ 101 GTC. Events #1, #2.
+    ProcessResult result = oracle.process(submit(
+        CommandSequence{1}, OrderId{1}, Side::Sell, Price{101}, Quantity{5}));
+    CHECK(result.disposition == Disposition::Accepted);
+    const std::vector seq1{
+        private_event(1, OrderAccepted{.order_id = OrderId{1},
+                                       .side = Side::Sell,
+                                       .price = Price{101},
+                                       .quantity = Quantity{5},
+                                       .tif = TimeInForce::Gtc}),
+        public_event(2, PublicAddOrder{.order_id = OrderId{1},
+                                       .side = Side::Sell,
+                                       .price = Price{101},
+                                       .quantity = Quantity{5}}),
+    };
+    CHECK(check_events(result.events, seq1) == -1);
+
+    // seq 2: Sell 5 @ 101 GTC. Events #3, #4.
+    result = oracle.process(submit(CommandSequence{2}, OrderId{2}, Side::Sell,
+                                   Price{101}, Quantity{5}));
+    CHECK(result.disposition == Disposition::Accepted);
+    const std::vector seq2{
+        private_event(3, OrderAccepted{.order_id = OrderId{2},
+                                       .side = Side::Sell,
+                                       .price = Price{101},
+                                       .quantity = Quantity{5},
+                                       .tif = TimeInForce::Gtc}),
+        public_event(4, PublicAddOrder{.order_id = OrderId{2},
+                                       .side = Side::Sell,
+                                       .price = Price{101},
+                                       .quantity = Quantity{5}}),
+    };
+    CHECK(check_events(result.events, seq2) == -1);
+
+    // seq 3: Sell 5 @ 101 GTC. Events #5, #6.
+    result = oracle.process(submit(CommandSequence{3}, OrderId{3}, Side::Sell,
+                                   Price{101}, Quantity{5}));
+    CHECK(result.disposition == Disposition::Accepted);
+    const std::vector seq3{
+        private_event(5, OrderAccepted{.order_id = OrderId{3},
+                                       .side = Side::Sell,
+                                       .price = Price{101},
+                                       .quantity = Quantity{5},
+                                       .tif = TimeInForce::Gtc}),
+        public_event(6, PublicAddOrder{.order_id = OrderId{3},
+                                       .side = Side::Sell,
+                                       .price = Price{101},
+                                       .quantity = Quantity{5}}),
+    };
+    CHECK(check_events(result.events, seq3) == -1);
+
+    // seq 4: Reduce order 1 to a total of 2. Events #7, #8.
+    result =
+        oracle.process(reduce(CommandSequence{4}, OrderId{1}, Quantity{2}));
+    CHECK(result.disposition == Disposition::Accepted);
+    const std::vector seq4{
+        private_event(7, OrderReduced{.order_id = OrderId{1},
+                                      .new_total_quantity = Quantity{2},
+                                      .leaves = Quantity{2},
+                                      .removed_quantity = Quantity{3}}),
+        // New leaves > 0: OrderCanceled, not OrderDeleted.
+        public_event(8, PublicOrderCanceled{.order_id = OrderId{1},
+                                            .canceled_quantity = Quantity{3}}),
+    };
+    CHECK(check_events(result.events, seq4) == -1);
+
+    // seq 5: Replace order 2 with order 4, 101, total 5, GTC. Events #9, #10.
+    result = oracle.process(replace(CommandSequence{5}, OrderId{2}, OrderId{4},
+                                    Price{101}, Quantity{5}));
+    CHECK(result.disposition == Disposition::Accepted);
+    const std::vector seq5{
+        private_event(9, OrderReplaced{.old_order_id = OrderId{2},
+                                       .new_order_id = OrderId{4},
+                                       .price = Price{101},
+                                       .new_total_quantity = Quantity{5},
+                                       .leaves = Quantity{5}}),
+        // No bid in the book, GTC: SPEC §6.2 Replace step 3.
+        public_event(10, PublicOrderReplaced{.old_order_id = OrderId{2},
+                                             .new_order_id = OrderId{4},
+                                             .price = Price{101},
+                                             .quantity = Quantity{5}}),
+    };
+    CHECK(check_events(result.events, seq5) == -1);
+
+    // seq 6: Buy 14 @ 102 IOC. Events #11 to #24.
+    result = oracle.process(submit(CommandSequence{6}, OrderId{5}, Side::Buy,
+                                   Price{102}, Quantity{14}, TimeInForce::Ioc));
+    CHECK(result.disposition == Disposition::Accepted);
+    const std::vector seq6{
+        private_event(11, OrderAccepted{.order_id = OrderId{5},
+                                        .side = Side::Buy,
+                                        .price = Price{102},
+                                        .quantity = Quantity{14},
+                                        .tif = TimeInForce::Ioc}),
+        // Fill 1: order 1 first (the reduce kept its place), 2 @ 101.
+        private_event(12, OrderExecuted{.order_id = OrderId{1},
+                                        .match_id = MatchId{1},
+                                        .price = Price{101},
+                                        .quantity = Quantity{2},
+                                        .leaves = Quantity{0},
+                                        .liquidity = Liquidity::Maker}),
+        private_event(13, OrderExecuted{.order_id = OrderId{5},
+                                        .match_id = MatchId{1},
+                                        .price = Price{101},
+                                        .quantity = Quantity{2},
+                                        .leaves = Quantity{12},
+                                        .liquidity = Liquidity::Taker}),
+        public_event(14, PublicOrderExecuted{.order_id = OrderId{1},
+                                             .match_id = MatchId{1},
+                                             .quantity = Quantity{2}}),
+        public_event(15, PublicTrade{.match_id = MatchId{1},
+                                     .price = Price{101},
+                                     .quantity = Quantity{2},
+                                     .aggressor = Side::Buy}),
+        // Fill 2: order 3, before order 4 (the replace lost its place).
+        private_event(16, OrderExecuted{.order_id = OrderId{3},
+                                        .match_id = MatchId{2},
+                                        .price = Price{101},
+                                        .quantity = Quantity{5},
+                                        .leaves = Quantity{0},
+                                        .liquidity = Liquidity::Maker}),
+        private_event(17, OrderExecuted{.order_id = OrderId{5},
+                                        .match_id = MatchId{2},
+                                        .price = Price{101},
+                                        .quantity = Quantity{5},
+                                        .leaves = Quantity{7},
+                                        .liquidity = Liquidity::Taker}),
+        public_event(18, PublicOrderExecuted{.order_id = OrderId{3},
+                                             .match_id = MatchId{2},
+                                             .quantity = Quantity{5}}),
+        public_event(19, PublicTrade{.match_id = MatchId{2},
+                                     .price = Price{101},
+                                     .quantity = Quantity{5},
+                                     .aggressor = Side::Buy}),
+        // Fill 3: order 4, 5 @ 101.
+        private_event(20, OrderExecuted{.order_id = OrderId{4},
+                                        .match_id = MatchId{3},
+                                        .price = Price{101},
+                                        .quantity = Quantity{5},
+                                        .leaves = Quantity{0},
+                                        .liquidity = Liquidity::Maker}),
+        private_event(21, OrderExecuted{.order_id = OrderId{5},
+                                        .match_id = MatchId{3},
+                                        .price = Price{101},
+                                        .quantity = Quantity{5},
+                                        .leaves = Quantity{2},
+                                        .liquidity = Liquidity::Taker}),
+        public_event(22, PublicOrderExecuted{.order_id = OrderId{4},
+                                             .match_id = MatchId{3},
+                                             .quantity = Quantity{5}}),
+        public_event(23, PublicTrade{.match_id = MatchId{3},
+                                     .price = Price{101},
+                                     .quantity = Quantity{5},
+                                     .aggressor = Side::Buy}),
+        // IOC remainder: private only; order 5 never rests (D2).
+        private_event(24, OrderCanceled{.order_id = OrderId{5},
+                                        .canceled_quantity = Quantity{2},
+                                        .reason = CancelReason::IocRemainder}),
+    };
+    CHECK(check_events(result.events, seq6) == -1);
+
+    // Book after seq 6: empty.
+    CHECK(oracle.live_orders() == 0);
 }

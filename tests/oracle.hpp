@@ -50,6 +50,7 @@ class Oracle {
                                                               Price limit);
     void match(LiveOrder taker, TimeInForce tif);
     void rest(LiveOrder order);
+    void insert_to_book(LiveOrder order);
 
     // Append one event with the next venue sequence.
     void emit(EventChannel channel, const VenueEvent& payload);
