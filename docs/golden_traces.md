@@ -226,9 +226,92 @@ seq 6  SubmitLimit id 5  Buy 14 @ 102 IOC
 
 Totals: 24 events (#1 to #24), `match_id` 1 to 3. The book is not crossed.
 
+## Trace 2b: reduce and cancel on a partly filled order
+
+It pins:
+
+- A reduce on a partly filled order: new leaves = new total − filled; removed = old leaves − new leaves.
+- A reduce to exactly the filled quantity: leaves 0, `PUB OrderDeleted`, and the order leaves the book (SPEC §5).
+- A later command shows that the order is gone.
+- A cancel of a partly filled order: the canceled quantity is the leaves, not the total.
+
+Configuration: the default `VenueConfig` (continuous trading, `session_unique`).
+
+### Commands
+
+```
+seq 1  SubmitLimit id 1  Sell 10 @ 101 GTC
+seq 2  SubmitLimit id 2  Buy  4 @ 101 GTC
+seq 3  Reduce      id 1  new total 7
+seq 4  Reduce      id 1  new total 4
+seq 5  Cancel      id 1
+seq 6  SubmitLimit id 3  Buy  5 @ 99 GTC
+seq 7  SubmitLimit id 4  Sell 2 @ 99 GTC
+seq 8  Cancel      id 3
+```
+
+### Expected events
+
+Work them out by hand from SPEC §3, §6.1 and §6.2 only. Keep the book on paper next to the events.
+
+```
+seq 1  SubmitLimit id 1  Sell 10 @ 101 GTC
+  #1  PRV OrderAccepted{order 1, Sell, 101, qty 10, Gtc}
+  #2  PUB AddOrder{order 1, Sell, 101, qty 10}
+
+seq 2  SubmitLimit id 2  Buy 4 @ 101 GTC
+  #3  PRV OrderAccepted{order 2, Buy, 101, qty 4, Gtc}
+
+  Fill 1: order 1 @ 101. qty = min(4, 10) = 4; match 1. After: order 1 leaves 6; order 2 leaves 0.
+  #4  PRV OrderExecuted{order 1, match 1, 101, qty 4, leaves 6, Maker}
+  #5  PRV OrderExecuted{order 2, match 1, 101, qty 4, leaves 0, Taker}
+  #6  PUB OrderExecuted{order 1, match 1, qty 4}
+  #7  PUB Trade{match 1, 101, qty 4, aggressor Buy}
+
+  Book after seq 2:  asks  101: order 1 (total 10, filled 4, leaves 6)
+                     bids  none
+
+seq 3 Reduce id 1 new total 7
+  #8 PRV OrderReduced{order 1, new total 7, leaves 3, removed 3}
+  #9 PUB OrderCanceled{order 1, canceled 3}
+
+seq 4  Reduce      id 1  new total 4
+  #10 PRV OrderReduced{order 1, new total 4, leaves 0, removed 3}
+  #11 PUB OrderDeleted{order 1}
+
+  Book after seq 4: asks none
+                    bids none
+
+seq 5  Cancel      id 1
+  #12 PRV CancelRejected{seq 5, order 1, reason unknown_or_terminal_order_id}
+
+seq 6  SubmitLimit id 3  Buy 5 @ 99 GTC
+  #13 PRV OrderAccepted{order 3, Buy, 99, qty 5, Gtc}
+  #14 PUB AddOrder{order 3, Buy, 99, qty 5}
+
+seq 7  SubmitLimit id 4  Sell 2 @ 99 GTC
+  #15 PRV OrderAccepted{order 4, Sell, 99, qty 2, Gtc}
+
+  Fill 1: order 3 @ 99. qty = min(2, 5) = 2; match 2. After: order 3 leaves 3; order 4 leaves 0.
+  #16 PRV OrderExecuted{order 3, match 2, 99, qty 2, leaves 3, Maker}
+  #17 PRV OrderExecuted{order 4, match 2, 99, qty 2, leaves 0, Taker}
+  #18 PUB OrderExecuted{order 3, match 2, qty 2}
+  #19 PUB Trade{match 2, 99, qty 2, aggressor Sell}
+
+  Book after seq 7:  asks  none
+                     bids   99: order 3 (total 5, filled 2, leaves 3)
+
+seq 8  Cancel id 3
+  #20 PRV OrderCanceled{order 3, canceled 3, User}
+  #21 PUB OrderDeleted{order 3}
+```
+
+Totals: 8 commands, 21 events (#1 to #21), `match_id` 1 to 2. The book is empty at the end.
+
 ## Trace 3: every reject in SPEC §3
 
 It pins:
+
 - Each reject reason in SPEC §3, and the reject event of each command type.
 - The check order: the first failed check gives the reason.
 - One `PRV` reject event, and no other event.
@@ -238,6 +321,7 @@ It pins:
 - A filled, canceled or replaced ID is terminal for every command type.
 
 It has three parts, one for each configuration:
+
 - 3a: the default `VenueConfig` (continuous trading, `session_unique`).
 - 3b: `id_policy = strictly_increasing`.
 - 3c: `start_in_auction = true` (the pre-open auction).
@@ -574,6 +658,7 @@ Replace #6 before #7 cannot be pinned here: an order has no fills before the auc
 ## Trace 4: a replace that can trade
 
 It pins SPEC §6.2 Replace step 2:
+
 - Step 2 starts when the new order can trade with a resting order, or when its `tif` is IOC.
 - The events: `PRV OrderReplaced`, then `PUB OrderDeleted` for the old ID, then the fills and the remainder.
 - The new order is the taker, with the new ID. A fill is at the maker price (price improvement).
