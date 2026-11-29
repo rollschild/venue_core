@@ -570,3 +570,165 @@ seq 8  SubmitLimit id 2  Sell 5 @ 100 IOC
 
 Totals: 9 commands, 10 events (#1 to #10), no fill.
 Replace #6 before #7 cannot be pinned here: an order has no fills before the auction ends (Ph8).
+
+## Trace 4: a replace that can trade
+
+It pins SPEC §6.2 Replace step 2:
+- Step 2 starts when the new order can trade with a resting order, or when its `tif` is IOC.
+- The events: `PRV OrderReplaced`, then `PUB OrderDeleted` for the old ID, then the fills and the remainder.
+- The new order is the taker, with the new ID. A fill is at the maker price (price improvement).
+- The new order keeps the filled quantity of the old order: leaves = new total − filled.
+- A GTC remainder rests with `PUB AddOrder` (quantity = leaves).
+- A GTC new order that fills completely is not public (D2).
+- An IOC remainder gets `PRV OrderCanceled` only, also when nothing trades.
+- Both sides: a buy sweeps the asks up, a sell sweeps the bids down.
+
+Configuration: the default `VenueConfig` (continuous trading, `session_unique`).
+
+### Commands
+
+```
+seq 1  SubmitLimit id 1  Sell 4 @ 102 GTC
+seq 2  SubmitLimit id 2  Sell 3 @ 103 GTC
+seq 3  SubmitLimit id 3  Buy  6 @ 100 GTC
+seq 4  SubmitLimit id 4  Sell 2 @ 100 GTC
+seq 5  Replace     old id 3, new id 5, price 103, new total 10, GTC
+seq 6  Replace     old id 5, new id 6, price 101, new total 12, IOC
+seq 7  SubmitLimit id 7  Buy  5 @ 98 GTC
+seq 8  SubmitLimit id 8  Sell 2 @ 99 GTC
+seq 9  SubmitLimit id 9  Buy  3 @ 97 GTC
+seq 10 Replace     old id 8, new id 10, price 98, new total 3, GTC
+seq 11 SubmitLimit id 11 Sell 1 @ 101 GTC
+seq 12 Replace     old id 11, new id 12, price 97, new total 7, IOC
+```
+
+### Expected events
+
+```
+seq 1  SubmitLimit id 1  Sell 4 @ 102 GTC
+  #1  PRV OrderAccepted{order 1, Sell, 102, qty 4, Gtc}
+  #2  PUB AddOrder{order 1, Sell, 102, qty 4}
+
+seq 2  SubmitLimit id 2  Sell 3 @ 103 GTC
+  #3  PRV OrderAccepted{order 2, Sell, 103, qty 3, Gtc}
+  #4  PUB AddOrder{order 2, Sell, 103, qty 3}
+
+seq 3  SubmitLimit id 3  Buy 6 @ 100 GTC
+  #5  PRV OrderAccepted{order 3, Buy, 100, qty 6, Gtc}
+  #6  PUB AddOrder{order 3, Buy, 100, qty 6}
+
+seq 4  SubmitLimit id 4  Sell 2 @ 100 GTC
+  #7  PRV OrderAccepted{order 4, Sell, 100, qty 2, Gtc}
+  #8  PRV OrderExecuted{order 3, match 1, 100, qty 2, leaves 4, Maker}
+  #9  PRV OrderExecuted{order 4, match 1, 100, qty 2, leaves 0, Taker}
+  #10 PUB OrderExecuted{order 3, match 1, qty 2}
+  #11 PUB Trade{match 1, 100, qty 2, aggressor Sell}
+                                   -- order 3: total 6, filled 2, leaves 4
+
+  Book after seq 4:  asks  102: order 1 (4)
+                           103: order 2 (3)
+                     bids  100: order 3 (4 of 6, filled 2)
+
+seq 5  Replace old id 3, new id 5, price 103, new total 10, GTC
+          Order 5: Buy, filled 2 (from order 3), leaves = 10 - 2 = 8.
+          The lowest ask 102 <= 103: it can trade, so SPEC §6.2 Replace step 2.
+  #12 PRV OrderReplaced{old 3, new 5, price 103, new total 10, leaves 8}
+  #13 PUB OrderDeleted{order 3}
+                                   -- the old order leaves the book before the fills
+
+  Fill 1: order 1 @ 102. qty = min(8, 4) = 4; match 2. After: order 1 leaves 0; order 5 leaves 4.
+  #14 PRV OrderExecuted{order 1, match 2, 102, qty 4, leaves 0, Maker}
+  #15 PRV OrderExecuted{order 5, match 2, 102, qty 4, leaves 4, Taker}
+                                   -- price improvement: 102, not the limit 103
+  #16 PUB OrderExecuted{order 1, match 2, qty 4}
+  #17 PUB Trade{match 2, 102, qty 4, aggressor Buy}
+
+  Fill 2: order 2 @ 103. qty = min(4, 3) = 3; match 3. After: order 2 leaves 0; order 5 leaves 1.
+  #18 PRV OrderExecuted{order 2, match 3, 103, qty 3, leaves 0, Maker}
+  #19 PRV OrderExecuted{order 5, match 3, 103, qty 3, leaves 1, Taker}
+  #20 PUB OrderExecuted{order 2, match 3, qty 3}
+  #21 PUB Trade{match 3, 103, qty 3, aggressor Buy}
+
+  No ask is left: the fills stop with taker leaves 1.
+  #22 PUB AddOrder{order 5, Buy, 103, qty 1}
+                                   -- GTC remainder: quantity = leaves 1, not 10 or 8
+
+  Book after seq 5:  asks  none
+                     bids  103: order 5 (1 of 10, filled 9)
+
+seq 6  Replace old id 5, new id 6, price 101, new total 12, IOC
+          Order 6: Buy, filled 9 (from order 5), leaves = 12 - 9 = 3.
+          No ask: it cannot trade. But it is IOC, so step 2, not step 3.
+  #23 PRV OrderReplaced{old 5, new 6, price 101, new total 12, leaves 3}
+  #24 PUB OrderDeleted{order 5}
+                                   -- not PUB OrderReplaced
+  #25 PRV OrderCanceled{order 6, canceled 3, IocRemainder}
+                                   -- no fill; the IOC remainder is private; order 6 is never public (D2)
+
+  Book after seq 6:  empty
+
+seq 7  SubmitLimit id 7  Buy 5 @ 98 GTC
+  #26 PRV OrderAccepted{order 7, Buy, 98, qty 5, Gtc}
+  #27 PUB AddOrder{order 7, Buy, 98, qty 5}
+
+seq 8  SubmitLimit id 8  Sell 2 @ 99 GTC
+  #28 PRV OrderAccepted{order 8, Sell, 99, qty 2, Gtc}
+  #29 PUB AddOrder{order 8, Sell, 99, qty 2}
+                                   -- 99 > the best bid 98: no trade
+
+seq 9  SubmitLimit id 9  Buy 3 @ 97 GTC
+  #30 PRV OrderAccepted{order 9, Buy, 97, qty 3, Gtc}
+  #31 PUB AddOrder{order 9, Buy, 97, qty 3}
+
+  Book after seq 9:  asks   99: order 8 (2)
+                     bids   98: order 7 (5)
+                            97: order 9 (3)
+
+seq 10 Replace old id 8, new id 10, price 98, new total 3, GTC
+          Order 10: Sell, filled 0, leaves 3. The highest bid 98 >= 98: step 2.
+  #32 PRV OrderReplaced{old 8, new 10, price 98, new total 3, leaves 3}
+  #33 PUB OrderDeleted{order 8}
+
+  Fill 1: order 7 @ 98. qty = min(3, 5) = 3; match 4. After: order 7 leaves 2; order 10 leaves 0.
+  #34 PRV OrderExecuted{order 7, match 4, 98, qty 3, leaves 2, Maker}
+  #35 PRV OrderExecuted{order 10, match 4, 98, qty 3, leaves 0, Taker}
+  #36 PUB OrderExecuted{order 7, match 4, qty 3}
+  #37 PUB Trade{match 4, 98, qty 3, aggressor Sell}
+                                   -- order 10 fills completely: no AddOrder, it is never public (D2)
+                                   -- order 7 is partly filled and stays
+
+  Book after seq 10: asks  none
+                     bids   98: order 7 (2 of 5, filled 3)
+                            97: order 9 (3)
+
+seq 11 SubmitLimit id 11  Sell 1 @ 101 GTC
+  #38 PRV OrderAccepted{order 11, Sell, 101, qty 1, Gtc}
+  #39 PUB AddOrder{order 11, Sell, 101, qty 1}
+
+seq 12 Replace old id 11, new id 12, price 97, new total 7, IOC
+          Order 12: Sell, filled 0, leaves 7. The highest bid 98 >= 97: step 2.
+  #40 PRV OrderReplaced{old 11, new 12, price 97, new total 7, leaves 7}
+  #41 PUB OrderDeleted{order 11}
+
+  Fill 1: the highest bid first: order 7 @ 98. qty = min(7, 2) = 2; match 5.
+          After: order 7 leaves 0; order 12 leaves 5.
+  #42 PRV OrderExecuted{order 7, match 5, 98, qty 2, leaves 0, Maker}
+  #43 PRV OrderExecuted{order 12, match 5, 98, qty 2, leaves 5, Taker}
+                                   -- price improvement for a sell: 98, not the limit 97
+  #44 PUB OrderExecuted{order 7, match 5, qty 2}
+  #45 PUB Trade{match 5, 98, qty 2, aggressor Sell}
+
+  Fill 2: order 9 @ 97. qty = min(5, 3) = 3; match 6. After: order 9 leaves 0; order 12 leaves 2.
+  #46 PRV OrderExecuted{order 9, match 6, 97, qty 3, leaves 0, Maker}
+  #47 PRV OrderExecuted{order 12, match 6, 97, qty 3, leaves 2, Taker}
+  #48 PUB OrderExecuted{order 9, match 6, qty 3}
+  #49 PUB Trade{match 6, 97, qty 3, aggressor Sell}
+
+  No bid is left: the fills stop with taker leaves 2.
+  #50 PRV OrderCanceled{order 12, canceled 2, IocRemainder}
+                                   -- IOC remainder: private only
+
+  Book after seq 12: empty
+```
+
+Totals: 12 commands, 50 events (#1 to #50), `match_id` 1 to 6. The book is not crossed after each command.
