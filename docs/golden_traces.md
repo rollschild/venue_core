@@ -225,3 +225,348 @@ seq 6  SubmitLimit id 5  Buy 14 @ 102 IOC
 ```
 
 Totals: 24 events (#1 to #24), `match_id` 1 to 3. The book is not crossed.
+
+## Trace 3: every reject in SPEC §3
+
+It pins:
+- Each reject reason in SPEC §3, and the reject event of each command type.
+- The check order: the first failed check gives the reason.
+- One `PRV` reject event, and no other event.
+- A reject changes no book state and uses no `match_id`.
+- A reject with an in-order sequence uses that sequence (D1).
+- A rejected command does not use its order ID.
+- A filled, canceled or replaced ID is terminal for every command type.
+
+It has three parts, one for each configuration:
+- 3a: the default `VenueConfig` (continuous trading, `session_unique`).
+- 3b: `id_policy = strictly_increasing`.
+- 3c: `start_in_auction = true` (the pre-open auction).
+
+### How to read it
+
+Each block gives the command and its events. There is no separate list of commands.
+Some commands fail more than one check. The note gives the failed checks, for example "fails #2 to #4".
+The reason is the first check of that list. Thus each such command pins the check order.
+"Again" marks a command sequence that was used before.
+The quantity comes before the price: `Buy 4 @ 100` is quantity 4 at price 100.
+
+### Trace 3a: continuous trading, `session_unique`
+
+```
+Part A: the book
+
+seq 1  SubmitLimit id 1  Sell 10 @ 100 GTC
+  #1  PRV OrderAccepted{order 1, Sell, 100, qty 10, Gtc}
+  #2  PUB AddOrder{order 1, Sell, 100, qty 10}
+
+seq 2  SubmitLimit id 2  Buy 4 @ 100 GTC
+  #3  PRV OrderAccepted{order 2, Buy, 100, qty 4, Gtc}
+  #4  PRV OrderExecuted{order 1, match 1, 100, qty 4, leaves 6, Maker}
+  #5  PRV OrderExecuted{order 2, match 1, 100, qty 4, leaves 0, Taker}
+  #6  PUB OrderExecuted{order 1, match 1, qty 4}
+  #7  PUB Trade{match 1, 100, qty 4, aggressor Buy}
+                                   -- order 2 is filled: its ID is terminal
+
+seq 3  SubmitLimit id 3  Sell 5 @ 101 GTC
+  #8  PRV OrderAccepted{order 3, Sell, 101, qty 5, Gtc}
+  #9  PUB AddOrder{order 3, Sell, 101, qty 5}
+
+seq 4  Cancel id 3
+  #10 PRV OrderCanceled{order 3, canceled 5, User}
+  #11 PUB OrderDeleted{order 3}
+                                   -- order 3 is canceled: its ID is terminal
+
+seq 5  SubmitLimit id 4  Sell 3 @ 100 GTC
+  #12 PRV OrderAccepted{order 4, Sell, 100, qty 3, Gtc}
+  #13 PUB AddOrder{order 4, Sell, 100, qty 3}
+
+seq 6  Replace old 4, new 5, price 100, new total 3, GTC
+  #14 PRV OrderReplaced{old 4, new 5, price 100, new total 3, leaves 3}
+  #15 PUB OrderReplaced{old 4, new 5, price 100, qty 3}
+                                   -- no bid, GTC: SPEC §6.2 Replace step 3
+                                   -- order 4 is replaced: its ID is terminal
+
+seq 7  SubmitLimit id 6  Buy 1000000000 @ 1 GTC
+  #16 PRV OrderAccepted{order 6, Buy, 1, qty 1000000000, Gtc}
+  #17 PUB AddOrder{order 6, Buy, 1, qty 1000000000}
+                                   -- min_price and max_order_quantity are valid: both ends are included
+
+  Book after seq 7:  asks  100: order 1 (6 of 10, filled 4), then order 5 (3)
+                     bids    1: order 6 (1000000000)
+  Last command sequence: 7. Terminal IDs: 2 (filled), 3 (canceled), 4 (replaced).
+
+Part B: SubmitLimit
+
+seq 7  SubmitLimit id 1  Buy 0 @ 0 IOC            -- seq 7 again
+  #18 PRV OrderRejected{seq 7, order 1, non_monotonic_command_sequence}
+                                   -- fails #1 to #4; the last sequence stays 7
+
+seq 8  SubmitLimit id 2  Buy 0 @ 0 GTC
+  #19 PRV OrderRejected{seq 8, order 2, duplicate_order_id}
+                                   -- fails #2 to #4; ID 2 belongs to a filled order
+
+seq 9  SubmitLimit id 1  Buy 1 @ 100 GTC
+  #20 PRV OrderRejected{seq 9, order 1, duplicate_order_id}
+                                   -- fails #2 only; ID 1 is live. If accepted, it would trade with order 1
+
+seq 10 SubmitLimit id 3  Sell 5 @ 101 GTC
+  #21 PRV OrderRejected{seq 10, order 3, duplicate_order_id}
+                                   -- fails #2 only; ID 3 belongs to a canceled order
+
+seq 11 SubmitLimit id 4  Sell 3 @ 100 GTC
+  #22 PRV OrderRejected{seq 11, order 4, duplicate_order_id}
+                                   -- fails #2 only; ID 4 belongs to a replaced order
+
+seq 12 SubmitLimit id 7  Buy 0 @ 4097 GTC
+  #23 PRV OrderRejected{seq 12, order 7, invalid_price}
+                                   -- fails #3, #4 (SPEC §5: a bad price and quantity 0)
+
+seq 13 SubmitLimit id 7  Sell 1 @ 0 GTC
+  #24 PRV OrderRejected{seq 13, order 7, invalid_price}
+                                   -- below min_price 1
+
+seq 14 SubmitLimit id 7  Buy 1000000001 @ 4096 GTC
+  #25 PRV OrderRejected{seq 14, order 7, invalid_quantity}
+                                   -- fails #4 only: max_price 4096 is valid
+
+seq 15 SubmitLimit id 7  Sell 0 @ 1 GTC
+  #26 PRV OrderRejected{seq 15, order 7, invalid_quantity}
+
+Part C: Cancel
+
+seq 2  Cancel id 99                                -- lower than the last sequence 15
+  #27 PRV CancelRejected{seq 2, order 99, non_monotonic_command_sequence}
+                                   -- fails #1, #2
+
+seq 16 Cancel id 99
+  #28 PRV CancelRejected{seq 16, order 99, unknown_or_terminal_order_id}
+                                   -- no order 99
+
+seq 17 Cancel id 2
+  #29 PRV CancelRejected{seq 17, order 2, unknown_or_terminal_order_id}
+                                   -- filled
+
+seq 18 Cancel id 3
+  #30 PRV CancelRejected{seq 18, order 3, unknown_or_terminal_order_id}
+                                   -- canceled
+
+seq 19 Cancel id 4
+  #31 PRV CancelRejected{seq 19, order 4, unknown_or_terminal_order_id}
+                                   -- replaced
+
+seq 19 Cancel id 1                                 -- seq 19 again
+  #32 PRV CancelRejected{seq 19, order 1, non_monotonic_command_sequence}
+                                   -- a valid cancel, but the reject at seq 19 used the sequence (D1)
+
+Part D: Reduce. Order 1: total 10, filled 4, leaves 6.
+
+seq 19 Reduce id 2  new total 20                   -- seq 19 again
+  #33 PRV CancelRejected{seq 19, order 2, non_monotonic_command_sequence}
+                                   -- fails #1 to #3
+
+seq 20 Reduce id 2  new total 20
+  #34 PRV CancelRejected{seq 20, order 2, unknown_or_terminal_order_id}
+                                   -- fails #2, #3; a Reduce reject is a CancelRejected (SPEC §3)
+
+seq 21 Reduce id 1  new total 11
+  #35 PRV CancelRejected{seq 21, order 1, invalid_reduction}
+                                   -- up: 11 > total 10
+
+seq 22 Reduce id 1  new total 10
+  #36 PRV CancelRejected{seq 22, order 1, invalid_reduction}
+                                   -- no change: 10 = total 10
+
+seq 23 Reduce id 1  new total 3
+  #37 PRV CancelRejected{seq 23, order 1, invalid_reduction}
+                                   -- below filled 4
+
+seq 23 Reduce id 1  new total 8                    -- seq 23 again
+  #38 PRV CancelRejected{seq 23, order 1, non_monotonic_command_sequence}
+                                   -- a valid reduce, but seq 23 is used; order 1 keeps leaves 6
+
+Part E: Replace. Old order 1: Sell @ 100, total 10, filled 4. All are GTC.
+
+seq 23 Replace old 3, new 1, price 0, new total 0  -- seq 23 again
+  #39 PRV ReplaceRejected{seq 23, old 3, new 1, non_monotonic_command_sequence}
+                                   -- fails #1 to #5
+
+seq 24 Replace old 3, new 1, price 0, new total 0
+  #40 PRV ReplaceRejected{seq 24, old 3, new 1, unknown_or_terminal_order_id}
+                                   -- fails #2 to #5; order 3 is canceled
+
+seq 25 Replace old 4, new 7, price 100, new total 3
+  #41 PRV ReplaceRejected{seq 25, old 4, new 7, unknown_or_terminal_order_id}
+                                   -- fails #2 only; order 4 is replaced
+
+seq 26 Replace old 1, new 2, price 0, new total 0
+  #42 PRV ReplaceRejected{seq 26, old 1, new 2, duplicate_replacement_id}
+                                   -- fails #3 to #6; the reason is not duplicate_order_id
+
+seq 27 Replace old 1, new 1, price 100, new total 10
+  #43 PRV ReplaceRejected{seq 27, old 1, new 1, duplicate_replacement_id}
+                                   -- the new ID cannot be the old ID
+
+seq 28 Replace old 1, new 7, price 4097, new total 0
+  #44 PRV ReplaceRejected{seq 28, old 1, new 7, invalid_price}
+                                   -- fails #4 to #6
+
+seq 29 Replace old 1, new 7, price 0, new total 10
+  #45 PRV ReplaceRejected{seq 29, old 1, new 7, invalid_price}
+                                   -- below min_price 1
+
+seq 30 Replace old 1, new 7, price 100, new total 0
+  #46 PRV ReplaceRejected{seq 30, old 1, new 7, invalid_quantity}
+                                   -- fails #5, #6
+
+seq 31 Replace old 1, new 7, price 100, new total 1000000001
+  #47 PRV ReplaceRejected{seq 31, old 1, new 7, invalid_quantity}
+
+seq 32 Replace old 1, new 7, price 100, new total 4
+  #48 PRV ReplaceRejected{seq 32, old 1, new 7, replacement_below_filled_quantity}
+                                   -- 4 = filled: the leaves would be 0
+
+seq 33 Replace old 1, new 7, price 100, new total 3
+  #49 PRV ReplaceRejected{seq 33, old 1, new 7, replacement_below_filled_quantity}
+                                   -- 3 < filled 4
+
+seq 33 Replace old 1, new 7, price 100, new total 10  -- seq 33 again
+  #50 PRV ReplaceRejected{seq 33, old 1, new 7, non_monotonic_command_sequence}
+                                   -- a valid replace, but seq 33 is used; order 1 keeps its place
+
+Part F: Uncross
+
+seq 33 Uncross reference price 0                   -- seq 33 again
+  #51 PRV ControlRejected{seq 33, non_monotonic_command_sequence}
+                                   -- fails #1 to #3
+
+seq 34 Uncross reference price 0
+  #52 PRV ControlRejected{seq 34, not_in_auction}
+                                   -- fails #2, #3
+
+Part G: the proof that no reject changed the book
+
+seq 35 SubmitLimit id 7  Buy 9 @ 4096 GTC
+  #53 PRV OrderAccepted{order 7, Buy, 4096, qty 9, Gtc}
+                                   -- ID 7 is free: a rejected command does not use its ID
+
+  Fill 1: order 1 first, with leaves 6: no reject changed its leaves or its place.
+          qty = min(9, 6) = 6; price = maker price 100; match 2.
+  #54 PRV OrderExecuted{order 1, match 2, 100, qty 6, leaves 0, Maker}
+  #55 PRV OrderExecuted{order 7, match 2, 100, qty 6, leaves 3, Taker}
+  #56 PUB OrderExecuted{order 1, match 2, qty 6}
+  #57 PUB Trade{match 2, 100, qty 6, aggressor Buy}
+                                   -- match 2: the rejects used no match_id
+
+  Fill 2: order 5. qty = min(3, 3) = 3 @ 100; match 3.
+  #58 PRV OrderExecuted{order 5, match 3, 100, qty 3, leaves 0, Maker}
+  #59 PRV OrderExecuted{order 7, match 3, 100, qty 3, leaves 0, Taker}
+  #60 PUB OrderExecuted{order 5, match 3, qty 3}
+  #61 PUB Trade{match 3, 100, qty 3, aggressor Buy}
+                                   -- taker leaves 0: no remainder event, order 7 is not public (D2)
+
+  Book after seq 35:  asks  none
+                      bids    1: order 6 (1000000000)
+```
+
+Totals: 43 commands, 61 events (#1 to #61), `match_id` 1 to 3. The book is not crossed.
+
+### Trace 3b: `strictly_increasing`
+
+Configuration: `VenueConfig{.id_policy = strictly_increasing}`. Under this policy, the reason is
+`non_increasing_order_id`, also for a Replace. Only the highest accepted ID decides (SPEC §1).
+
+```
+seq 1  SubmitLimit id 10  Sell 5 @ 100 GTC
+  #1  PRV OrderAccepted{order 10, Sell, 100, qty 5, Gtc}
+  #2  PUB AddOrder{order 10, Sell, 100, qty 5}
+                                   -- the highest accepted ID is 10
+
+seq 2  SubmitLimit id 10  Sell 5 @ 100 GTC
+  #3  PRV OrderRejected{seq 2, order 10, non_increasing_order_id}
+                                   -- 10 = the highest; not duplicate_order_id
+
+seq 3  SubmitLimit id 7  Buy 0 @ 0 GTC
+  #4  PRV OrderRejected{seq 3, order 7, non_increasing_order_id}
+                                   -- fails #2 to #4; ID 7 was never used, but 7 < 10
+
+seq 4  Replace old 10, new 10, price 100, new total 5
+  #5  PRV ReplaceRejected{seq 4, old 10, new 10, non_increasing_order_id}
+                                   -- not duplicate_replacement_id
+
+seq 5  Replace old 10, new 8, price 0, new total 0
+  #6  PRV ReplaceRejected{seq 5, old 10, new 8, non_increasing_order_id}
+                                   -- fails #3 to #6
+
+seq 6  Replace old 10, new 12, price 4097, new total 5
+  #7  PRV ReplaceRejected{seq 6, old 10, new 12, invalid_price}
+                                   -- 12 passes #3; the reject changes no state: the highest ID stays 10
+
+seq 7  SubmitLimit id 11  Sell 1 @ 101 GTC
+  #8  PRV OrderAccepted{order 11, Sell, 101, qty 1, Gtc}
+  #9  PUB AddOrder{order 11, Sell, 101, qty 1}
+                                   -- 11 > 10; the highest ID is now 11
+
+seq 8  Replace old 10, new 12, price 100, new total 5
+  #10 PRV OrderReplaced{old 10, new 12, price 100, new total 5, leaves 5}
+  #11 PUB OrderReplaced{old 10, new 12, price 100, qty 5}
+                                   -- no bid, GTC: SPEC §6.2 Replace step 3; the highest ID is now 12
+
+seq 9  SubmitLimit id 12  Sell 1 @ 102 GTC
+  #12 PRV OrderRejected{seq 9, order 12, non_increasing_order_id}
+                                   -- the new ID of a replace is an accepted ID
+
+seq 10 SubmitLimit id 10  Sell 1 @ 102 GTC
+  #13 PRV OrderRejected{seq 10, order 10, non_increasing_order_id}
+                                   -- the replaced ID is terminal
+
+  Book after seq 10:  asks  100: order 12 (5)
+                            101: order 11 (1)
+```
+
+Totals: 10 commands, 13 events (#1 to #13), no fill.
+
+### Trace 3c: the pre-open auction
+
+Configuration: `VenueConfig{.start_in_auction = true}`. The auction itself is Ph8.
+This part has one order only, so nothing can trade.
+
+```
+seq 1  SubmitLimit id 1  Buy 0 @ 100 IOC
+  #1  PRV OrderRejected{seq 1, order 1, invalid_quantity}
+                                   -- fails #4, #5
+
+seq 2  SubmitLimit id 1  Buy 5 @ 100 IOC
+  #2  PRV OrderRejected{seq 2, order 1, ioc_in_auction}
+
+seq 3  SubmitLimit id 1  Buy 5 @ 100 GTC
+  #3  PRV OrderAccepted{order 1, Buy, 100, qty 5, Gtc}
+  #4  PUB AddOrder{order 1, Buy, 100, qty 5}
+                                   -- GTC is valid in the auction; the book was empty
+
+seq 4  Replace old 1, new 2, price 100, new total 0, IOC
+  #5  PRV ReplaceRejected{seq 4, old 1, new 2, invalid_quantity}
+                                   -- fails #5 to #7
+
+seq 5  Replace old 1, new 2, price 100, new total 5, IOC
+  #6  PRV ReplaceRejected{seq 5, old 1, new 2, ioc_in_auction}
+
+seq 6  Uncross reference price 0
+  #7  PRV ControlRejected{seq 6, invalid_price}
+                                   -- #2 passes in the auction
+
+seq 7  Uncross reference price 4097
+  #8  PRV ControlRejected{seq 7, invalid_price}
+
+seq 7  Uncross reference price 100                 -- seq 7 again
+  #9  PRV ControlRejected{seq 7, non_monotonic_command_sequence}
+                                   -- a valid uncross, but seq 7 is used; the auction does not end
+
+seq 8  SubmitLimit id 2  Sell 5 @ 100 IOC
+  #10 PRV OrderRejected{seq 8, order 2, ioc_in_auction}
+                                   -- still in the auction: no reject ended it
+
+  Book after seq 8:  bids  100: order 1 (5)
+```
+
+Totals: 9 commands, 10 events (#1 to #10), no fill.
+Replace #6 before #7 cannot be pinned here: an order has no fills before the auction ends (Ph8).
