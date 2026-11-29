@@ -1,7 +1,10 @@
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
 #include <ranges>
 #include <span>
+#include <string_view>
+#include <utility>
 #include <vector>
 #include <venue_core/types.hpp>
 
@@ -74,6 +77,89 @@ Replace replace(CommandSequence sequence, OrderId old_id, OrderId new_id,
             .new_price = new_price,
             .new_total_quantity = new_total,
             .tif = tif};
+}
+
+// One Cancel line of a golden trace.
+Cancel cancel(CommandSequence sequence, OrderId id) {
+    return {.command_sequence = sequence, .order_id = id};
+}
+
+// One Uncross line of a golden trace.
+Uncross uncross(CommandSequence sequence, Price reference_price) {
+    return {.command_sequence = sequence, .reference_price = reference_price};
+}
+
+// The one event of a rejected SubmitLimit.
+VenueEventEnvelope order_rejected(std::uint64_t sequence,
+                                  CommandSequence command, OrderId id,
+                                  RejectReason reason) {
+    return private_event(sequence, OrderRejected{.command_sequence = command,
+                                                 .order_id = id,
+                                                 .reason = reason});
+}
+
+// The one event of a rejected Cancel or Reduce (SPEC §3).
+VenueEventEnvelope cancel_rejected(std::uint64_t sequence,
+                                   CommandSequence command, OrderId id,
+                                   RejectReason reason) {
+    return private_event(sequence, CancelRejected{.command_sequence = command,
+                                                  .order_id = id,
+                                                  .reason = reason});
+}
+
+// The one event of a rejected Replace.
+VenueEventEnvelope replace_rejected(std::uint64_t sequence,
+                                    CommandSequence command, OrderId old_id,
+                                    OrderId new_id, RejectReason reason) {
+    return private_event(sequence, ReplaceRejected{.command_sequence = command,
+                                                   .old_order_id = old_id,
+                                                   .new_order_id = new_id,
+                                                   .reason = reason});
+}
+
+// The one event of a rejected Uncross.
+VenueEventEnvelope control_rejected(std::uint64_t sequence,
+                                    CommandSequence command,
+                                    RejectReason reason) {
+    return private_event(sequence, ControlRejected{.command_sequence = command,
+                                                   .reason = reason});
+}
+
+// One command of a golden trace and its expected result.
+// The label names the command in a failure message.
+struct Step {
+    std::string_view label;
+    VenueCommand command;
+    Disposition disposition{};
+    std::vector<VenueEventEnvelope> events;
+};
+
+// A step that the venue rejects with one event.
+Step rejected(std::string_view label, const VenueCommand& command,
+              const VenueEventEnvelope& event) {
+    return {.label = label,
+            .command = command,
+            .disposition = Disposition::Rejected,
+            .events = {event}};
+}
+
+// A step that the venue accepts.
+Step accepted(std::string_view label, const VenueCommand& command,
+              std::vector<VenueEventEnvelope> events) {
+    return {.label = label,
+            .command = command,
+            .disposition = Disposition::Accepted,
+            .events = std::move(events)};
+}
+
+// Process the steps in order. A failure gives the label of its step.
+void run_steps(testing::Oracle& oracle, const std::vector<Step>& steps) {
+    for (const Step& step : steps) {
+        INFO(step.label);
+        const ProcessResult result = oracle.process(step.command);
+        CHECK(result.disposition == step.disposition);
+        CHECK(check_events(result.events, step.events) == -1);
+    }
 }
 
 }  // namespace
@@ -533,4 +619,491 @@ TEST_CASE("oracle: golden trace 2, reduce keeps priority, replace loses it",
 
     // Book after seq 6: empty.
     CHECK(oracle.live_orders() == 0);
+}
+
+TEST_CASE("oracle: golden trace 3a, every reject in continuous trading",
+          "[oracle][golden]") {
+    // docs/golden_traces.md, trace 3a. The default VenueConfig.
+    testing::Oracle oracle;
+    const std::vector<Step> steps{
+        // Part A: the book.
+        accepted("seq 1",
+                 submit(CommandSequence{1}, OrderId{1}, Side::Sell, Price{100},
+                        Quantity{10}),
+                 {private_event(1, OrderAccepted{.order_id = OrderId{1},
+                                                 .side = Side::Sell,
+                                                 .price = Price{100},
+                                                 .quantity = Quantity{10},
+                                                 .tif = TimeInForce::Gtc}),
+                  public_event(2, PublicAddOrder{.order_id = OrderId{1},
+                                                 .side = Side::Sell,
+                                                 .price = Price{100},
+                                                 .quantity = Quantity{10}})}),
+        accepted(
+            "seq 2",
+            submit(CommandSequence{2}, OrderId{2}, Side::Buy, Price{100},
+                   Quantity{4}),
+            {private_event(3, OrderAccepted{.order_id = OrderId{2},
+                                            .side = Side::Buy,
+                                            .price = Price{100},
+                                            .quantity = Quantity{4},
+                                            .tif = TimeInForce::Gtc}),
+             private_event(4, OrderExecuted{.order_id = OrderId{1},
+                                            .match_id = MatchId{1},
+                                            .price = Price{100},
+                                            .quantity = Quantity{4},
+                                            .leaves = Quantity{6},
+                                            .liquidity = Liquidity::Maker}),
+             private_event(5, OrderExecuted{.order_id = OrderId{2},
+                                            .match_id = MatchId{1},
+                                            .price = Price{100},
+                                            .quantity = Quantity{4},
+                                            .leaves = Quantity{0},
+                                            .liquidity = Liquidity::Taker}),
+             public_event(6, PublicOrderExecuted{.order_id = OrderId{1},
+                                                 .match_id = MatchId{1},
+                                                 .quantity = Quantity{4}}),
+             public_event(7, PublicTrade{.match_id = MatchId{1},
+                                         .price = Price{100},
+                                         .quantity = Quantity{4},
+                                         .aggressor = Side::Buy})}),
+        accepted("seq 3",
+                 submit(CommandSequence{3}, OrderId{3}, Side::Sell, Price{101},
+                        Quantity{5}),
+                 {private_event(8, OrderAccepted{.order_id = OrderId{3},
+                                                 .side = Side::Sell,
+                                                 .price = Price{101},
+                                                 .quantity = Quantity{5},
+                                                 .tif = TimeInForce::Gtc}),
+                  public_event(9, PublicAddOrder{.order_id = OrderId{3},
+                                                 .side = Side::Sell,
+                                                 .price = Price{101},
+                                                 .quantity = Quantity{5}})}),
+        accepted(
+            "seq 4", cancel(CommandSequence{4}, OrderId{3}),
+            {private_event(10, OrderCanceled{.order_id = OrderId{3},
+                                             .canceled_quantity = Quantity{5},
+                                             .reason = CancelReason::User}),
+             public_event(11, PublicOrderDeleted{.order_id = OrderId{3}})}),
+        accepted("seq 5",
+                 submit(CommandSequence{5}, OrderId{4}, Side::Sell, Price{100},
+                        Quantity{3}),
+                 {private_event(12, OrderAccepted{.order_id = OrderId{4},
+                                                  .side = Side::Sell,
+                                                  .price = Price{100},
+                                                  .quantity = Quantity{3},
+                                                  .tif = TimeInForce::Gtc}),
+                  public_event(13, PublicAddOrder{.order_id = OrderId{4},
+                                                  .side = Side::Sell,
+                                                  .price = Price{100},
+                                                  .quantity = Quantity{3}})}),
+        accepted(
+            "seq 6: order 4 is replaced, its ID is terminal",
+            replace(CommandSequence{6}, OrderId{4}, OrderId{5}, Price{100},
+                    Quantity{3}),
+            {private_event(14, OrderReplaced{.old_order_id = OrderId{4},
+                                             .new_order_id = OrderId{5},
+                                             .price = Price{100},
+                                             .new_total_quantity = Quantity{3},
+                                             .leaves = Quantity{3}}),
+             public_event(15, PublicOrderReplaced{.old_order_id = OrderId{4},
+                                                  .new_order_id = OrderId{5},
+                                                  .price = Price{100},
+                                                  .quantity = Quantity{3}})}),
+        accepted(
+            "seq 7: min_price and max_order_quantity are valid",
+            submit(CommandSequence{7}, OrderId{6}, Side::Buy, Price{1},
+                   Quantity{1'000'000'000}),
+            {private_event(16,
+                           OrderAccepted{.order_id = OrderId{6},
+                                         .side = Side::Buy,
+                                         .price = Price{1},
+                                         .quantity = Quantity{1'000'000'000},
+                                         .tif = TimeInForce::Gtc}),
+             public_event(
+                 17, PublicAddOrder{.order_id = OrderId{6},
+                                    .side = Side::Buy,
+                                    .price = Price{1},
+                                    .quantity = Quantity{1'000'000'000}})}),
+
+        // Part B: SubmitLimit.
+        rejected("seq 7 again: fails #1 to #4",
+                 submit(CommandSequence{7}, OrderId{1}, Side::Buy, Price{0},
+                        Quantity{0}, TimeInForce::Ioc),
+                 order_rejected(18, CommandSequence{7}, OrderId{1},
+                                RejectReason::NonMonotonicCommandSequence)),
+        rejected("seq 8: fails #2 to #4, the ID of a filled order",
+                 submit(CommandSequence{8}, OrderId{2}, Side::Buy, Price{0},
+                        Quantity{0}),
+                 order_rejected(19, CommandSequence{8}, OrderId{2},
+                                RejectReason::DuplicateOrderId)),
+        rejected("seq 9: the ID of a live order",
+                 submit(CommandSequence{9}, OrderId{1}, Side::Buy, Price{100},
+                        Quantity{1}),
+                 order_rejected(20, CommandSequence{9}, OrderId{1},
+                                RejectReason::DuplicateOrderId)),
+        rejected("seq 10: the ID of a canceled order",
+                 submit(CommandSequence{10}, OrderId{3}, Side::Sell, Price{101},
+                        Quantity{5}),
+                 order_rejected(21, CommandSequence{10}, OrderId{3},
+                                RejectReason::DuplicateOrderId)),
+        rejected("seq 11: the ID of a replaced order",
+                 submit(CommandSequence{11}, OrderId{4}, Side::Sell, Price{100},
+                        Quantity{3}),
+                 order_rejected(22, CommandSequence{11}, OrderId{4},
+                                RejectReason::DuplicateOrderId)),
+        rejected("seq 12: fails #3 and #4",
+                 submit(CommandSequence{12}, OrderId{7}, Side::Buy, Price{4097},
+                        Quantity{0}),
+                 order_rejected(23, CommandSequence{12}, OrderId{7},
+                                RejectReason::InvalidPrice)),
+        rejected("seq 13: below min_price",
+                 submit(CommandSequence{13}, OrderId{7}, Side::Sell, Price{0},
+                        Quantity{1}),
+                 order_rejected(24, CommandSequence{13}, OrderId{7},
+                                RejectReason::InvalidPrice)),
+        rejected("seq 14: max_price is valid, the quantity is not",
+                 submit(CommandSequence{14}, OrderId{7}, Side::Buy, Price{4096},
+                        Quantity{1'000'000'001}),
+                 order_rejected(25, CommandSequence{14}, OrderId{7},
+                                RejectReason::InvalidQuantity)),
+        rejected("seq 15: quantity 0",
+                 submit(CommandSequence{15}, OrderId{7}, Side::Sell, Price{1},
+                        Quantity{0}),
+                 order_rejected(26, CommandSequence{15}, OrderId{7},
+                                RejectReason::InvalidQuantity)),
+
+        // Part C: Cancel.
+        rejected("seq 2 (lower): fails #1 and #2",
+                 cancel(CommandSequence{2}, OrderId{99}),
+                 cancel_rejected(27, CommandSequence{2}, OrderId{99},
+                                 RejectReason::NonMonotonicCommandSequence)),
+        rejected("seq 16: an unknown ID",
+                 cancel(CommandSequence{16}, OrderId{99}),
+                 cancel_rejected(28, CommandSequence{16}, OrderId{99},
+                                 RejectReason::UnknownOrTerminalOrderId)),
+        rejected("seq 17: a filled order",
+                 cancel(CommandSequence{17}, OrderId{2}),
+                 cancel_rejected(29, CommandSequence{17}, OrderId{2},
+                                 RejectReason::UnknownOrTerminalOrderId)),
+        rejected("seq 18: a canceled order",
+                 cancel(CommandSequence{18}, OrderId{3}),
+                 cancel_rejected(30, CommandSequence{18}, OrderId{3},
+                                 RejectReason::UnknownOrTerminalOrderId)),
+        rejected("seq 19: a replaced order",
+                 cancel(CommandSequence{19}, OrderId{4}),
+                 cancel_rejected(31, CommandSequence{19}, OrderId{4},
+                                 RejectReason::UnknownOrTerminalOrderId)),
+        rejected("seq 19 again: a valid cancel",
+                 cancel(CommandSequence{19}, OrderId{1}),
+                 cancel_rejected(32, CommandSequence{19}, OrderId{1},
+                                 RejectReason::NonMonotonicCommandSequence)),
+
+        // Part D: Reduce. Order 1: total 10, filled 4, leaves 6.
+        rejected("seq 19 again: fails #1 to #3",
+                 reduce(CommandSequence{19}, OrderId{2}, Quantity{20}),
+                 cancel_rejected(33, CommandSequence{19}, OrderId{2},
+                                 RejectReason::NonMonotonicCommandSequence)),
+        rejected("seq 20: fails #2 and #3, a filled order",
+                 reduce(CommandSequence{20}, OrderId{2}, Quantity{20}),
+                 cancel_rejected(34, CommandSequence{20}, OrderId{2},
+                                 RejectReason::UnknownOrTerminalOrderId)),
+        rejected("seq 21: up",
+                 reduce(CommandSequence{21}, OrderId{1}, Quantity{11}),
+                 cancel_rejected(35, CommandSequence{21}, OrderId{1},
+                                 RejectReason::InvalidReduction)),
+        rejected("seq 22: the same total",
+                 reduce(CommandSequence{22}, OrderId{1}, Quantity{10}),
+                 cancel_rejected(36, CommandSequence{22}, OrderId{1},
+                                 RejectReason::InvalidReduction)),
+        rejected("seq 23: below the filled quantity",
+                 reduce(CommandSequence{23}, OrderId{1}, Quantity{3}),
+                 cancel_rejected(37, CommandSequence{23}, OrderId{1},
+                                 RejectReason::InvalidReduction)),
+        rejected("seq 23 again: a valid reduce",
+                 reduce(CommandSequence{23}, OrderId{1}, Quantity{8}),
+                 cancel_rejected(38, CommandSequence{23}, OrderId{1},
+                                 RejectReason::NonMonotonicCommandSequence)),
+
+        // Part E: Replace. Old order 1: Sell @ 100, total 10, filled 4.
+        rejected(
+            "seq 23 again: fails #1 to #5",
+            replace(CommandSequence{23}, OrderId{3}, OrderId{1}, Price{0},
+                    Quantity{0}),
+            replace_rejected(39, CommandSequence{23}, OrderId{3}, OrderId{1},
+                             RejectReason::NonMonotonicCommandSequence)),
+        rejected(
+            "seq 24: fails #2 to #5, a canceled order",
+            replace(CommandSequence{24}, OrderId{3}, OrderId{1}, Price{0},
+                    Quantity{0}),
+            replace_rejected(40, CommandSequence{24}, OrderId{3}, OrderId{1},
+                             RejectReason::UnknownOrTerminalOrderId)),
+        rejected(
+            "seq 25: a replaced order",
+            replace(CommandSequence{25}, OrderId{4}, OrderId{7}, Price{100},
+                    Quantity{3}),
+            replace_rejected(41, CommandSequence{25}, OrderId{4}, OrderId{7},
+                             RejectReason::UnknownOrTerminalOrderId)),
+        rejected(
+            "seq 26: fails #3 to #6, the ID of a filled order",
+            replace(CommandSequence{26}, OrderId{1}, OrderId{2}, Price{0},
+                    Quantity{0}),
+            replace_rejected(42, CommandSequence{26}, OrderId{1}, OrderId{2},
+                             RejectReason::DuplicateReplacementId)),
+        rejected(
+            "seq 27: the new ID is the old ID",
+            replace(CommandSequence{27}, OrderId{1}, OrderId{1}, Price{100},
+                    Quantity{10}),
+            replace_rejected(43, CommandSequence{27}, OrderId{1}, OrderId{1},
+                             RejectReason::DuplicateReplacementId)),
+        rejected("seq 28: fails #4 to #6",
+                 replace(CommandSequence{28}, OrderId{1}, OrderId{7},
+                         Price{4097}, Quantity{0}),
+                 replace_rejected(44, CommandSequence{28}, OrderId{1},
+                                  OrderId{7}, RejectReason::InvalidPrice)),
+        rejected("seq 29: below min_price",
+                 replace(CommandSequence{29}, OrderId{1}, OrderId{7}, Price{0},
+                         Quantity{10}),
+                 replace_rejected(45, CommandSequence{29}, OrderId{1},
+                                  OrderId{7}, RejectReason::InvalidPrice)),
+        rejected("seq 30: fails #5 and #6",
+                 replace(CommandSequence{30}, OrderId{1}, OrderId{7},
+                         Price{100}, Quantity{0}),
+                 replace_rejected(46, CommandSequence{30}, OrderId{1},
+                                  OrderId{7}, RejectReason::InvalidQuantity)),
+        rejected("seq 31: above max_order_quantity",
+                 replace(CommandSequence{31}, OrderId{1}, OrderId{7},
+                         Price{100}, Quantity{1'000'000'001}),
+                 replace_rejected(47, CommandSequence{31}, OrderId{1},
+                                  OrderId{7}, RejectReason::InvalidQuantity)),
+        rejected(
+            "seq 32: the total equals the filled quantity",
+            replace(CommandSequence{32}, OrderId{1}, OrderId{7}, Price{100},
+                    Quantity{4}),
+            replace_rejected(48, CommandSequence{32}, OrderId{1}, OrderId{7},
+                             RejectReason::ReplacementBelowFilledQuantity)),
+        rejected(
+            "seq 33: the total is below the filled quantity",
+            replace(CommandSequence{33}, OrderId{1}, OrderId{7}, Price{100},
+                    Quantity{3}),
+            replace_rejected(49, CommandSequence{33}, OrderId{1}, OrderId{7},
+                             RejectReason::ReplacementBelowFilledQuantity)),
+        rejected(
+            "seq 33 again: a valid replace",
+            replace(CommandSequence{33}, OrderId{1}, OrderId{7}, Price{100},
+                    Quantity{10}),
+            replace_rejected(50, CommandSequence{33}, OrderId{1}, OrderId{7},
+                             RejectReason::NonMonotonicCommandSequence)),
+
+        // Part F: Uncross.
+        rejected("seq 33 again: fails #1 to #3",
+                 uncross(CommandSequence{33}, Price{0}),
+                 control_rejected(51, CommandSequence{33},
+                                  RejectReason::NonMonotonicCommandSequence)),
+        rejected("seq 34: fails #2 and #3",
+                 uncross(CommandSequence{34}, Price{0}),
+                 control_rejected(52, CommandSequence{34},
+                                  RejectReason::NotInAuction)),
+
+        // Part G: the proof that no reject changed the book.
+        accepted(
+            "seq 35: ID 7 is free, order 1 keeps leaves 6 and its place",
+            submit(CommandSequence{35}, OrderId{7}, Side::Buy, Price{4096},
+                   Quantity{9}),
+            {private_event(53, OrderAccepted{.order_id = OrderId{7},
+                                             .side = Side::Buy,
+                                             .price = Price{4096},
+                                             .quantity = Quantity{9},
+                                             .tif = TimeInForce::Gtc}),
+             private_event(54, OrderExecuted{.order_id = OrderId{1},
+                                             .match_id = MatchId{2},
+                                             .price = Price{100},
+                                             .quantity = Quantity{6},
+                                             .leaves = Quantity{0},
+                                             .liquidity = Liquidity::Maker}),
+             private_event(55, OrderExecuted{.order_id = OrderId{7},
+                                             .match_id = MatchId{2},
+                                             .price = Price{100},
+                                             .quantity = Quantity{6},
+                                             .leaves = Quantity{3},
+                                             .liquidity = Liquidity::Taker}),
+             public_event(56, PublicOrderExecuted{.order_id = OrderId{1},
+                                                  .match_id = MatchId{2},
+                                                  .quantity = Quantity{6}}),
+             public_event(57, PublicTrade{.match_id = MatchId{2},
+                                          .price = Price{100},
+                                          .quantity = Quantity{6},
+                                          .aggressor = Side::Buy}),
+             private_event(58, OrderExecuted{.order_id = OrderId{5},
+                                             .match_id = MatchId{3},
+                                             .price = Price{100},
+                                             .quantity = Quantity{3},
+                                             .leaves = Quantity{0},
+                                             .liquidity = Liquidity::Maker}),
+             private_event(59, OrderExecuted{.order_id = OrderId{7},
+                                             .match_id = MatchId{3},
+                                             .price = Price{100},
+                                             .quantity = Quantity{3},
+                                             .leaves = Quantity{0},
+                                             .liquidity = Liquidity::Taker}),
+             public_event(60, PublicOrderExecuted{.order_id = OrderId{5},
+                                                  .match_id = MatchId{3},
+                                                  .quantity = Quantity{3}}),
+             public_event(61, PublicTrade{.match_id = MatchId{3},
+                                          .price = Price{100},
+                                          .quantity = Quantity{3},
+                                          .aggressor = Side::Buy})}),
+    };
+    run_steps(oracle, steps);
+
+    // Book after seq 35: bids 1: order 6. No ask.
+    CHECK(oracle.live_orders() == 1);
+}
+
+TEST_CASE("oracle: golden trace 3b, rejects under strictly increasing IDs",
+          "[oracle][golden]") {
+    // docs/golden_traces.md, trace 3b.
+    testing::Oracle oracle{
+        VenueConfig{.id_policy = IdPolicy::StrictlyIncreasing}};
+    const std::vector<Step> steps{
+        accepted("seq 1",
+                 submit(CommandSequence{1}, OrderId{10}, Side::Sell, Price{100},
+                        Quantity{5}),
+                 {private_event(1, OrderAccepted{.order_id = OrderId{10},
+                                                 .side = Side::Sell,
+                                                 .price = Price{100},
+                                                 .quantity = Quantity{5},
+                                                 .tif = TimeInForce::Gtc}),
+                  public_event(2, PublicAddOrder{.order_id = OrderId{10},
+                                                 .side = Side::Sell,
+                                                 .price = Price{100},
+                                                 .quantity = Quantity{5}})}),
+        rejected("seq 2: equal to the highest ID",
+                 submit(CommandSequence{2}, OrderId{10}, Side::Sell, Price{100},
+                        Quantity{5}),
+                 order_rejected(3, CommandSequence{2}, OrderId{10},
+                                RejectReason::NonIncreasingOrderId)),
+        rejected("seq 3: fails #2 to #4, an ID never used but lower",
+                 submit(CommandSequence{3}, OrderId{7}, Side::Buy, Price{0},
+                        Quantity{0}),
+                 order_rejected(4, CommandSequence{3}, OrderId{7},
+                                RejectReason::NonIncreasingOrderId)),
+        rejected(
+            "seq 4: the new ID is the old ID",
+            replace(CommandSequence{4}, OrderId{10}, OrderId{10}, Price{100},
+                    Quantity{5}),
+            replace_rejected(5, CommandSequence{4}, OrderId{10}, OrderId{10},
+                             RejectReason::NonIncreasingOrderId)),
+        rejected(
+            "seq 5: fails #3 to #6",
+            replace(CommandSequence{5}, OrderId{10}, OrderId{8}, Price{0},
+                    Quantity{0}),
+            replace_rejected(6, CommandSequence{5}, OrderId{10}, OrderId{8},
+                             RejectReason::NonIncreasingOrderId)),
+        rejected("seq 6: ID 12 passes, the price does not",
+                 replace(CommandSequence{6}, OrderId{10}, OrderId{12},
+                         Price{4097}, Quantity{5}),
+                 replace_rejected(7, CommandSequence{6}, OrderId{10},
+                                  OrderId{12}, RejectReason::InvalidPrice)),
+        accepted("seq 7: the rejected replace did not move the highest ID",
+                 submit(CommandSequence{7}, OrderId{11}, Side::Sell, Price{101},
+                        Quantity{1}),
+                 {private_event(8, OrderAccepted{.order_id = OrderId{11},
+                                                 .side = Side::Sell,
+                                                 .price = Price{101},
+                                                 .quantity = Quantity{1},
+                                                 .tif = TimeInForce::Gtc}),
+                  public_event(9, PublicAddOrder{.order_id = OrderId{11},
+                                                 .side = Side::Sell,
+                                                 .price = Price{101},
+                                                 .quantity = Quantity{1}})}),
+        accepted(
+            "seq 8",
+            replace(CommandSequence{8}, OrderId{10}, OrderId{12}, Price{100},
+                    Quantity{5}),
+            {private_event(10, OrderReplaced{.old_order_id = OrderId{10},
+                                             .new_order_id = OrderId{12},
+                                             .price = Price{100},
+                                             .new_total_quantity = Quantity{5},
+                                             .leaves = Quantity{5}}),
+             public_event(11, PublicOrderReplaced{.old_order_id = OrderId{10},
+                                                  .new_order_id = OrderId{12},
+                                                  .price = Price{100},
+                                                  .quantity = Quantity{5}})}),
+        rejected("seq 9: the new ID of a replace is an accepted ID",
+                 submit(CommandSequence{9}, OrderId{12}, Side::Sell, Price{102},
+                        Quantity{1}),
+                 order_rejected(12, CommandSequence{9}, OrderId{12},
+                                RejectReason::NonIncreasingOrderId)),
+        rejected("seq 10: the replaced ID is terminal",
+                 submit(CommandSequence{10}, OrderId{10}, Side::Sell,
+                        Price{102}, Quantity{1}),
+                 order_rejected(13, CommandSequence{10}, OrderId{10},
+                                RejectReason::NonIncreasingOrderId)),
+    };
+    run_steps(oracle, steps);
+
+    // Book after seq 10: asks 100: order 12 (5); 101: order 11 (1).
+    CHECK(oracle.live_orders() == 2);
+}
+
+TEST_CASE("oracle: golden trace 3c, rejects in the pre-open auction",
+          "[oracle][golden]") {
+    // docs/golden_traces.md, trace 3c.
+    testing::Oracle oracle{VenueConfig{.start_in_auction = true}};
+    const std::vector<Step> steps{
+        rejected("seq 1: fails #4 and #5",
+                 submit(CommandSequence{1}, OrderId{1}, Side::Buy, Price{100},
+                        Quantity{0}, TimeInForce::Ioc),
+                 order_rejected(1, CommandSequence{1}, OrderId{1},
+                                RejectReason::InvalidQuantity)),
+        rejected("seq 2: IOC in the auction",
+                 submit(CommandSequence{2}, OrderId{1}, Side::Buy, Price{100},
+                        Quantity{5}, TimeInForce::Ioc),
+                 order_rejected(2, CommandSequence{2}, OrderId{1},
+                                RejectReason::IocInAuction)),
+        accepted("seq 3: GTC is valid in the auction",
+                 submit(CommandSequence{3}, OrderId{1}, Side::Buy, Price{100},
+                        Quantity{5}),
+                 {private_event(3, OrderAccepted{.order_id = OrderId{1},
+                                                 .side = Side::Buy,
+                                                 .price = Price{100},
+                                                 .quantity = Quantity{5},
+                                                 .tif = TimeInForce::Gtc}),
+                  public_event(4, PublicAddOrder{.order_id = OrderId{1},
+                                                 .side = Side::Buy,
+                                                 .price = Price{100},
+                                                 .quantity = Quantity{5}})}),
+        rejected("seq 4: fails #5 to #7",
+                 replace(CommandSequence{4}, OrderId{1}, OrderId{2}, Price{100},
+                         Quantity{0}, TimeInForce::Ioc),
+                 replace_rejected(5, CommandSequence{4}, OrderId{1}, OrderId{2},
+                                  RejectReason::InvalidQuantity)),
+        rejected("seq 5: IOC in the auction",
+                 replace(CommandSequence{5}, OrderId{1}, OrderId{2}, Price{100},
+                         Quantity{5}, TimeInForce::Ioc),
+                 replace_rejected(6, CommandSequence{5}, OrderId{1}, OrderId{2},
+                                  RejectReason::IocInAuction)),
+        rejected("seq 6: below min_price",
+                 uncross(CommandSequence{6}, Price{0}),
+                 control_rejected(7, CommandSequence{6},
+                                  RejectReason::InvalidPrice)),
+        rejected("seq 7: above max_price",
+                 uncross(CommandSequence{7}, Price{4097}),
+                 control_rejected(8, CommandSequence{7},
+                                  RejectReason::InvalidPrice)),
+        rejected("seq 7 again: a valid uncross",
+                 uncross(CommandSequence{7}, Price{100}),
+                 control_rejected(9, CommandSequence{7},
+                                  RejectReason::NonMonotonicCommandSequence)),
+        rejected("seq 8: still in the auction",
+                 submit(CommandSequence{8}, OrderId{2}, Side::Sell, Price{100},
+                        Quantity{5}, TimeInForce::Ioc),
+                 order_rejected(10, CommandSequence{8}, OrderId{2},
+                                RejectReason::IocInAuction)),
+    };
+    run_steps(oracle, steps);
+
+    // Book after seq 8: bids 100: order 1 (5).
+    CHECK(oracle.live_orders() == 1);
 }

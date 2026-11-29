@@ -270,7 +270,7 @@ Disposition Oracle::handle(const Replace& command) {
     // Old order leaves the books first, so the new order cannot trade with it.
     // Old ID is terminal.
     live_.erase(it);
-    // the replaced ID stays in `used_ids_` so that it's not reused again
+    // the replaced ID stays in `used_ids_` so a new command cannot use it again
     emit(EventChannel::PrivateOrder,
          OrderReplaced{.old_order_id = command.old_order_id,
                        .new_order_id = command.new_order_id,
@@ -297,11 +297,34 @@ Disposition Oracle::handle(const Replace& command) {
     return Disposition::Accepted;
 }
 
-// A stub. Remove the NOLINT line when the body uses the state.
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-Disposition Oracle::handle(const Uncross& /*command*/) {
-    // TODO: SPEC §3 Uncross checks. The auction itself is Ph8.
-    return Disposition::Rejected;
+Disposition Oracle::handle(const Uncross& command) {
+    // SPEC §3 Uncross checks #1 to #3 (golden traces 3a, 3c).
+    // The accepted path is the auction (Ph8). No trace gets to it yet.
+    if (!sequence_in_order(command.command_sequence)) {
+        emit(EventChannel::PrivateOrder,
+             ControlRejected{
+                 .command_sequence = command.command_sequence,
+                 .reason = RejectReason::NonMonotonicCommandSequence});
+        return Disposition::Rejected;
+    }
+
+    last_command_sequence_ = command.command_sequence;
+
+    if (phase_ != TradingPhase::PreOpen) {
+        emit(EventChannel::PrivateOrder,
+             ControlRejected{.command_sequence = command.command_sequence,
+                             .reason = RejectReason::NotInAuction});
+        return Disposition::Rejected;
+    }
+    if (!price_in_collar(command.reference_price)) {
+        emit(EventChannel::PrivateOrder,
+             ControlRejected{.command_sequence = command.command_sequence,
+                             .reason = RejectReason::InvalidPrice});
+        return Disposition::Rejected;
+    }
+
+    // TODO: PH8, the uncross
+    return Disposition::Accepted;
 }
 
 bool Oracle::sequence_in_order(CommandSequence sequence) const noexcept {
