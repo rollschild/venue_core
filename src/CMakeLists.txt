@@ -10,6 +10,9 @@ target_sources(
             FILES
                 "${PROJECT_SOURCE_DIR}/include/venue_core/types.hpp"
                 "${PROJECT_SOURCE_DIR}/include/venue_core/messages.hpp"
+                "${PROJECT_SOURCE_DIR}/include/venue_core/fifo.hpp"
+                "${PROJECT_SOURCE_DIR}/include/venue_core/side_books.hpp"
+                "${PROJECT_SOURCE_DIR}/include/venue_core/engine.hpp"
 )
 
 target_compile_features(venue_core_lib PUBLIC cxx_std_23)

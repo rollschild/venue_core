@@ -1,0 +1,178 @@
+// The matching engine: one instrument, price-time priority, one thread
+// (docs/DESIGN.md §1). It must make the same events as the oracle (SPEC.md).
+#ifndef VENUE_CORE_ENGINE_HPP
+#define VENUE_CORE_ENGINE_HPP
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <string>
+#include <unordered_set>
+#include <variant>
+#include <vector>
+#include <venue_core/fifo.hpp>
+#include <venue_core/messages.hpp>
+#include <venue_core/side_books.hpp>
+#include <venue_core/types.hpp>
+
+namespace venue_core {
+
+// BookT is a side-book template (side_books.hpp). BookT<Side::Buy> holds the
+// bids and BookT<Side::Sell> holds the asks. Ph9 adds more side-book types.
+template <template <Side> class BookT>
+class Engine {
+   public:
+    using BidBook = BookT<Side::Buy>;
+    using AskBook = BookT<Side::Sell>;
+
+    // Precondition: config.valid().
+    explicit Engine(VenueConfig config = {})
+        : config_{config},
+          phase_{config.start_in_auction ? TradingPhase::PreOpen
+                                         : TradingPhase::Continuous},
+          bids_{config},
+          asks_{config} {
+        events_.reserve(initial_event_capacity);
+        if (config_.id_policy == IdPolicy::SessionUnique) {
+            used_ids_.reserve(config_.expected_live_orders);
+        }
+    }
+
+    // Process one command. The events stay valid until the next call.
+    // If an allocation fails, the process stops (fail-stop, DESIGN.md §1.5).
+    // NOLINTNEXTLINE(bugprone-exception-escape): fail-stop is the design.
+    [[nodiscard]] ProcessResult process(const VenueCommand& command) noexcept {
+        events_.clear();
+        const Disposition disposition = std::visit(
+            [this](const auto& alternative) {
+                return this->apply(alternative);
+            },
+            command);
+        return ProcessResult{.disposition = disposition, .events = events_};
+    }
+
+    // Ph3: the sum of the FIFO sizes. Ph4: the size of the locator.
+    [[nodiscard]] std::size_t live_orders() const noexcept {
+        std::size_t count = 0;
+        const auto add = [&count](const auto& level) {
+            count += level.fifo.size();
+        };
+        bids_.for_each_level(add);
+        asks_.for_each_level(add);
+        return count;
+    }
+
+    [[nodiscard]] TradingPhase phase() const noexcept { return phase_; }
+
+    // Check the invariants of DESIGN.md §1.4. Return an empty string if they
+    // all hold. Else return one line for each fault.
+    // TODO(step 4): write audit() and audit_side().
+    [[nodiscard]] std::string audit() const { return "audit: not written"; }
+
+   private:
+    template <Side S>
+    [[nodiscard]] auto& book() noexcept {
+        if constexpr (S == Side::Buy) {
+            return bids_;
+        } else {
+            return asks_;
+        }
+    }
+    template <Side S>
+    [[nodiscard]] const auto& book() const noexcept {
+        if constexpr (S == Side::Buy) {
+            return bids_;
+        } else {
+            return asks_;
+        }
+    }
+
+    // SPEC §6.1. Return true if a taker on side S with this limit can trade
+    // with a maker at maker_price. Use better<>, so one rule defines "better".
+    // TODO(step 3).
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): golden trace 1
+    // fails if a call swaps the two prices.
+    template <Side S>
+    [[nodiscard]] static constexpr bool crosses(
+        Price /*limit*/, Price /*maker_price*/) noexcept {
+        return false;
+    }
+
+    // Validation (SPEC §3). A check reads the state and changes nothing.
+    // TODO(human): step 2 of 4. The four checks and accept_id().
+    [[nodiscard]] bool sequence_in_order(
+        CommandSequence /*sequence*/) const noexcept {
+        return false;
+    }
+    [[nodiscard]] bool id_is_fresh(OrderId /*id*/) const noexcept {
+        return false;
+    }
+    [[nodiscard]] bool price_in_collar(Price /*price*/) const noexcept {
+        return false;
+    }
+    [[nodiscard]] bool quantity_valid(Quantity /*quantity*/) const noexcept {
+        return false;
+    }
+    // Record an accepted ID under the ID policy. Call it only after all checks
+    // pass.
+    void accept_id(OrderId /*id*/) {}
+
+    // SPEC §3 checks #1-#5, then §6.2. PreOpen: a GTC order rests and does
+    // not match. Continuous: match_and_rest<side>().
+    // TODO(human): step 2 of 4.
+    Disposition apply(const SubmitLimit& /*command*/) {
+        return Disposition::Rejected;
+    }
+
+    // TODO(Ph4): Cancel, Reduce, Replace and the Uncross rejects need the
+    // order locator. Until Ph4 they stop the process. A stop is safer than a
+    // wrong result that looks correct.
+    Disposition apply(const Cancel& /*command*/) { std::abort(); }
+    Disposition apply(const Reduce& /*command*/) { std::abort(); }
+    Disposition apply(const Replace& /*command*/) { std::abort(); }
+    Disposition apply(const Uncross& /*command*/) { std::abort(); }
+
+    // SPEC §6.1 and §6.2 SubmitLimit steps 2-3. The taker is on side S and is
+    // not in the book. The caller emitted OrderAccepted. Fill groups first,
+    // then the remainder: GTC rests (PUB AddOrder), IOC is canceled.
+    // TODO(step 3).
+    template <Side S>
+    void match_and_rest(RestingOrder /*taker*/, TimeInForce /*tif*/) {}
+
+    // The only way into the book: give the next priority, append the order
+    // at the back of its level, add its leaves to the level total. No event.
+    // TODO(step 3).
+    template <Side S>
+    void insert_to_book(RestingOrder /*order*/) {}
+
+    // Append one event with the next venue sequence.
+    void emit(EventChannel channel, const VenueEvent& payload) {
+        events_.push_back(VenueEventEnvelope{
+            .sequence = VenueSequence{next_venue_sequence_},
+            .channel = channel,
+            .payload = payload,
+        });
+        ++next_venue_sequence_;
+    }
+
+    // Assumption, not measured: a command seldom makes more than 256 events.
+    static constexpr std::size_t initial_event_capacity = 256;
+
+    VenueConfig config_;
+    TradingPhase phase_{};
+    CommandSequence last_command_sequence_;
+    std::uint64_t next_venue_sequence_{1};
+    std::uint64_t next_match_id_{1};
+    std::uint64_t next_priority_{1};
+    std::unordered_set<OrderId, OrderIdHash> used_ids_;  // SessionUnique
+    OrderId highest_accepted_id_;                        // StrictlyIncreasing
+    BidBook bids_;
+    AskBook asks_;
+    std::vector<VenueEventEnvelope> events_;
+};
+
+using MapEngine = Engine<MapSideBook>;
+
+}  // namespace venue_core
+
+#endif  // VENUE_CORE_ENGINE_HPP

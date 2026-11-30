@@ -7,6 +7,7 @@ add_executable(
     test_messages.cpp
     oracle.cpp
     test_oracle.cpp
+    test_engine.cpp
 )
 target_link_libraries(
     venue_core_tests
