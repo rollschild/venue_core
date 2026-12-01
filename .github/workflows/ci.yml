@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
       # Package build + tests with GCC and with Clang, clang-tidy, formatting and lint.
       - run: nix flake check -L
       # The daily workflow (dev shell + presets) as a Debug build under
