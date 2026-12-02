@@ -3,6 +3,7 @@
 #ifndef VENUE_CORE_ENGINE_HPP
 #define VENUE_CORE_ENGINE_HPP
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -89,7 +90,7 @@ class Engine {
 
     // SPEC §6.1. Return true if a taker on side S with this limit can trade
     // with a maker at maker_price. Use better<>, so one rule defines "better".
-    // TODO(step 3).
+    // TODO(human): step 3 of 4.
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): golden trace 1
     // fails if a call swaps the two prices.
     template <Side S>
@@ -99,29 +100,128 @@ class Engine {
     }
 
     // Validation (SPEC §3). A check reads the state and changes nothing.
-    // TODO(human): step 2 of 4. The four checks and accept_id().
     [[nodiscard]] bool sequence_in_order(
-        CommandSequence /*sequence*/) const noexcept {
+        CommandSequence sequence) const noexcept {
+        return sequence > last_command_sequence_;
+    }
+    [[nodiscard]] bool id_is_fresh(OrderId id) const noexcept {
+        switch (config_.id_policy) {
+            case venue_core::IdPolicy::SessionUnique:
+                return !used_ids_.contains(id);
+            case venue_core::IdPolicy::StrictlyIncreasing:
+                return id > highest_accepted_id_;
+        }
         return false;
     }
-    [[nodiscard]] bool id_is_fresh(OrderId /*id*/) const noexcept {
-        return false;
+    [[nodiscard]] bool price_in_collar(Price price) const noexcept {
+        return price >= config_.min_price and price <= config_.max_price;
     }
-    [[nodiscard]] bool price_in_collar(Price /*price*/) const noexcept {
-        return false;
-    }
-    [[nodiscard]] bool quantity_valid(Quantity /*quantity*/) const noexcept {
-        return false;
+    [[nodiscard]] bool quantity_valid(Quantity quantity) const noexcept {
+        return quantity >= Quantity{1} and
+               quantity <= config_.max_order_quantity;
     }
     // Record an accepted ID under the ID policy. Call it only after all checks
     // pass.
-    void accept_id(OrderId /*id*/) {}
+    void accept_id(OrderId id) {
+        switch (config_.id_policy) {
+            case venue_core::IdPolicy::SessionUnique:
+                used_ids_.insert(id);
+                break;
+            case venue_core::IdPolicy::StrictlyIncreasing:
+                highest_accepted_id_ = id;
+                break;
+        }
+    }
 
     // SPEC §3 checks #1-#5, then §6.2. PreOpen: a GTC order rests and does
     // not match. Continuous: match_and_rest<side>().
-    // TODO(human): step 2 of 4.
-    Disposition apply(const SubmitLimit& /*command*/) {
-        return Disposition::Rejected;
+    Disposition apply(const SubmitLimit& command) {
+        if (!sequence_in_order(command.command_sequence)) {
+            emit(EventChannel::PrivateOrder,
+                 OrderRejected{
+                     .command_sequence = command.command_sequence,
+                     .order_id = command.order_id,
+                     .reason = RejectReason::NonMonotonicCommandSequence});
+            return Disposition::Rejected;
+        }
+
+        last_command_sequence_ = command.command_sequence;
+
+        if (!id_is_fresh(command.order_id)) {
+            const RejectReason reason =
+                config_.id_policy == IdPolicy::SessionUnique
+                    ? RejectReason::DuplicateOrderId
+                    : RejectReason::NonIncreasingOrderId;
+            emit(EventChannel::PrivateOrder,
+                 OrderRejected{.command_sequence = command.command_sequence,
+                               .order_id = command.order_id,
+                               .reason = reason});
+            return Disposition::Rejected;
+        }
+        if (!price_in_collar(command.limit_price)) {
+            emit(EventChannel::PrivateOrder,
+                 OrderRejected{.command_sequence = command.command_sequence,
+                               .order_id = command.order_id,
+                               .reason = RejectReason::InvalidPrice});
+            return Disposition::Rejected;
+        }
+        if (!quantity_valid(command.quantity)) {
+            emit(EventChannel::PrivateOrder,
+                 OrderRejected{.command_sequence = command.command_sequence,
+                               .order_id = command.order_id,
+                               .reason = RejectReason::InvalidQuantity});
+            return Disposition::Rejected;
+        }
+        if (command.tif == TimeInForce::Ioc and
+            phase_ == TradingPhase::PreOpen) {
+            emit(EventChannel::PrivateOrder,
+                 OrderRejected{.command_sequence = command.command_sequence,
+                               .order_id = command.order_id,
+                               .reason = RejectReason::IocInAuction});
+            return Disposition::Rejected;
+        }
+
+        // all validation passed
+        accept_id(command.order_id);
+        emit(EventChannel::PrivateOrder,
+             OrderAccepted{.order_id = command.order_id,
+                           .side = command.side,
+                           .price = command.limit_price,
+                           .quantity = command.quantity,
+                           .tif = command.tif});
+
+        if (command.side == Side::Buy) {
+            place_order<Side::Buy>(command);
+        } else {
+            place_order<Side::Sell>(command);
+        }
+
+        return Disposition::Accepted;
+    }
+
+    template <Side S>
+    void place_order(const SubmitLimit& command) {
+        const RestingOrder taker{.id = command.order_id,
+                                 .side = command.side,
+                                 .price = command.limit_price,
+                                 .total = command.quantity,
+                                 .filled = Quantity{0},
+                                 .leaves = command.quantity,
+                                 .priority = PrioritySequence{0}};
+
+        if (phase_ == TradingPhase::PreOpen and
+            command.tif == TimeInForce::Gtc) {
+            insert_to_book<S>(taker);
+
+            emit(EventChannel::PublicMarket, PublicAddOrder{
+                                                 .order_id = taker.id,
+                                                 .side = taker.side,
+                                                 .price = taker.price,
+                                                 .quantity = taker.leaves,
+                                             });
+        } else if (phase_ == TradingPhase::Continuous) {
+            match_and_rest<S>(taker, command.tif);
+        }
     }
 
     // TODO(Ph4): Cancel, Reduce, Replace and the Uncross rejects need the
@@ -135,15 +235,16 @@ class Engine {
     // SPEC §6.1 and §6.2 SubmitLimit steps 2-3. The taker is on side S and is
     // not in the book. The caller emitted OrderAccepted. Fill groups first,
     // then the remainder: GTC rests (PUB AddOrder), IOC is canceled.
-    // TODO(step 3).
+    // TODO(human): step 3 of 4.
     template <Side S>
-    void match_and_rest(RestingOrder /*taker*/, TimeInForce /*tif*/) {}
+    void match_and_rest([[maybe_unused]] RestingOrder taker,
+                        [[maybe_unused]] TimeInForce tif) {}
 
     // The only way into the book: give the next priority, append the order
     // at the back of its level, add its leaves to the level total. No event.
-    // TODO(step 3).
+    // TODO(human): step 3 of 4.
     template <Side S>
-    void insert_to_book(RestingOrder /*order*/) {}
+    void insert_to_book([[maybe_unused]] RestingOrder order) {}
 
     // Append one event with the next venue sequence.
     void emit(EventChannel channel, const VenueEvent& payload) {
