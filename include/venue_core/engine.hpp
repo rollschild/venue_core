@@ -67,7 +67,7 @@ class Engine {
 
     // Check the invariants of DESIGN.md §1.4. Return an empty string if they
     // all hold. Else return one line for each fault.
-    // TODO(step 4): write audit() and audit_side().
+    // TODO(human): step 4 of 4. Write audit() and audit_side().
     [[nodiscard]] std::string audit() const { return "audit: not written"; }
 
    private:
@@ -90,13 +90,10 @@ class Engine {
 
     // SPEC §6.1. Return true if a taker on side S with this limit can trade
     // with a maker at maker_price. Use better<>, so one rule defines "better".
-    // TODO(human): step 3 of 4.
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): golden trace 1
-    // fails if a call swaps the two prices.
     template <Side S>
-    [[nodiscard]] static constexpr bool crosses(
-        Price /*limit*/, Price /*maker_price*/) noexcept {
-        return false;
+    [[nodiscard]] static constexpr bool crosses(Price limit,
+                                                Price maker_price) noexcept {
+        return limit == maker_price or better<S>(limit, maker_price);
     }
 
     // Validation (SPEC §3). A check reads the state and changes nothing.
@@ -235,16 +232,96 @@ class Engine {
     // SPEC §6.1 and §6.2 SubmitLimit steps 2-3. The taker is on side S and is
     // not in the book. The caller emitted OrderAccepted. Fill groups first,
     // then the remainder: GTC rests (PUB AddOrder), IOC is canceled.
-    // TODO(human): step 3 of 4.
     template <Side S>
-    void match_and_rest([[maybe_unused]] RestingOrder taker,
-                        [[maybe_unused]] TimeInForce tif) {}
+    void match_and_rest(RestingOrder taker, TimeInForce tif) {
+        auto& maker_book = book<opposite(S)>();
+        auto maker_it = maker_book.best_handle();
+        while (taker.leaves > Quantity{0} and !maker_book.empty() and
+               crosses<S>(taker.price, maker_book.level(maker_it).price)) {
+            auto& level = maker_book.level(maker_it);
+            auto price = level.price;
+            auto& orders = level.fifo;
+            for (auto it = orders.begin(); it != orders.end();) {
+                const auto q = std::min(it->leaves, taker.leaves);
+                const MatchId m_id = MatchId{next_match_id_++};
+                it->leaves -= q;
+                it->filled += q;
+                taker.leaves -= q;
+                taker.filled += q;
+                level.total -= q;
+                // emit
+                emit(EventChannel::PrivateOrder,
+                     OrderExecuted{.order_id = it->id,
+                                   .match_id = m_id,
+                                   .price = price,
+                                   .quantity = q,
+                                   .leaves = it->leaves,
+                                   .liquidity = Liquidity::Maker});
+                emit(EventChannel::PrivateOrder,
+                     OrderExecuted{.order_id = taker.id,
+                                   .match_id = m_id,
+                                   .price = price,
+                                   .quantity = q,
+                                   .leaves = taker.leaves,
+                                   .liquidity = Liquidity::Taker});
+                emit(EventChannel::PublicMarket, PublicOrderExecuted{
+                                                     .order_id = it->id,
+                                                     .match_id = m_id,
+                                                     .quantity = q,
+                                                 });
+                emit(EventChannel::PublicMarket,
+                     PublicTrade{.match_id = m_id,
+                                 .price = price,
+                                 .quantity = q,
+                                 .aggressor = taker.side});
+                // update level and book
+                if (it->leaves == Quantity{0}) {
+                    it = orders.erase(it);
+                }
+                if (taker.leaves == Quantity{0}) {
+                    break;
+                }
+            }
+            if (orders.empty()) {
+                // this price/level leaving the book
+                maker_book.erase_level(maker_it);
+                maker_it = maker_book.best_handle();
+            }
+        }
+
+        if (taker.leaves > Quantity{0}) {
+            switch (tif) {
+                case venue_core::TimeInForce::Gtc:
+                    insert_to_book<S>(taker);
+                    emit(EventChannel::PublicMarket,
+                         PublicAddOrder{
+                             .order_id = taker.id,
+                             .side = taker.side,
+                             .price = taker.price,
+                             .quantity = taker.leaves,
+                         });
+                    break;
+                case venue_core::TimeInForce::Ioc:
+                    emit(EventChannel::PrivateOrder,
+                         OrderCanceled{.order_id = taker.id,
+                                       .canceled_quantity = taker.leaves,
+                                       .reason = CancelReason::IocRemainder});
+                    break;
+            }
+        }
+    }
 
     // The only way into the book: give the next priority, append the order
     // at the back of its level, add its leaves to the level total. No event.
-    // TODO(human): step 3 of 4.
     template <Side S>
-    void insert_to_book([[maybe_unused]] RestingOrder order) {}
+    void insert_to_book(RestingOrder order) {
+        order.priority = PrioritySequence{next_priority_};
+        ++next_priority_;
+        auto& b = book<S>();
+        auto h = b.find_or_create(order.price);
+        b.level(h).fifo.push_back(order);
+        b.level(h).total += order.leaves;
+    }
 
     // Append one event with the next venue sequence.
     void emit(EventChannel channel, const VenueEvent& payload) {

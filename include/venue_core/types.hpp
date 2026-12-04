@@ -54,6 +54,14 @@ using MatchId = Strong<MatchIdTag, std::uint64_t>;
 [[nodiscard]] constexpr Quantity operator-(Quantity a, Quantity b) noexcept {
     return Quantity{a.value - b.value};
 }
+constexpr Quantity& operator-=(Quantity& a, Quantity b) noexcept {
+    a = a - b;
+    return a;
+}
+constexpr Quantity& operator+=(Quantity& a, Quantity b) noexcept {
+    a = a + b;
+    return a;
+}
 
 enum class Side : std::uint8_t {
     Buy,

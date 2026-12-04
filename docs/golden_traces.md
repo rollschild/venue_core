@@ -686,6 +686,31 @@ seq 8  SubmitLimit id 2  Sell 5 @ 100 IOC
 Totals: 9 commands, 10 events (#1 to #10), no fill.
 Replace #6 before #7 cannot be pinned here: an order has no fills before the auction ends (Ph8).
 
+### Trace 3d: the pre-open auction does not match
+
+Configuration: `VenueConfig{.start_in_auction = true}`. It pins SPEC §6.2, pre-open.
+Each order can trade with the order before it in continuous trading. In pre-open, nothing trades.
+
+```
+seq 1  SubmitLimit id 1  Sell 10 @ 100 GTC
+  #1  PRV OrderAccepted{order 1, Sell, 100, qty 10, Gtc}
+  #2  PUB AddOrder{order 1, Sell, 100, qty 10}
+
+seq 2  SubmitLimit id 2  Buy 10 @ 101 GTC
+  #3  PRV OrderAccepted{order 2, Buy, 101, qty 10, Gtc}
+  #4  PUB AddOrder{order 2, Buy, 101, qty 10}
+                                   -- crosses ask 100, but no fill: the book is crossed
+
+seq 3  Replace old 1, new 3, price 99, new total 10, GTC
+  #5  PRV OrderReplaced{old 1, new 3, price 99, total 10, leaves 10}
+  #6  PUB OrderReplaced{old 1, new 3, price 99, qty 10}
+                                   -- step 3, though bid 101 is inside the new limit
+
+  Book after seq 3:  bids  101: order 2 (10)   asks  99: order 3 (10)
+```
+
+Totals: 3 commands, 6 events, no fill, 2 live orders.
+
 ## Trace 4: a replace that can trade
 
 It pins SPEC §6.2 Replace step 2:

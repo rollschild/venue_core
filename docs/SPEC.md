@@ -141,7 +141,7 @@ Terms: the **taker** is the incoming order. A **maker** is a resting order that 
 - A maker with leaves 0 leaves the book. A price level with no orders leaves the book.
 - Taker remainder: a GTC order rests at its limit price, at the back of that price's queue. The venue cancels an IOC remainder.
 - An order gets a new priority each time it rests: on a submit and on a replace. A reduce keeps the priority.
-- After each command, the book is not crossed: the best bid is below the best ask.
+- In continuous trading, after each command, the book is not crossed: the best bid is below the best ask.
 
 ### 6.2 Events for each command
 
@@ -182,6 +182,11 @@ The new order keeps the side and the filled quantity of the old order. Its leave
 3. Else (GTC, and no resting order is inside its limit):
    - `PUB OrderReplaced`: `old_order_id`, `new_order_id`, `price`, `quantity` = leaves.
    - The new order rests at the back of its price's queue. There is no other event.
+
+**Pre-open (before the `Uncross`):** no order matches. The book can be crossed until the uncross (Ph8).
+
+- `SubmitLimit`, accepted (GTC only, §3 #5): `PRV OrderAccepted`, then `PUB AddOrder` with `quantity` = leaves. The order rests at the back of its price's queue.
+- `Replace`, accepted (GTC only, §3 #7): `PRV OrderReplaced`, then step 3. This also applies if a resting order is inside the new limit.
 
 ### 6.3 Invariants
 

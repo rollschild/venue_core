@@ -88,7 +88,12 @@ Disposition Oracle::handle(const SubmitLimit& command) {
                           .filled = Quantity{0},
                           .leaves = command.quantity,
                           .priority = PrioritySequence{0}};
-    match(taker, command.tif);
+    // SPEC §6.2, pre-open: the order rests and does not match.
+    if (phase_ == TradingPhase::PreOpen) {
+        rest(taker);
+    } else {
+        match(taker, command.tif);
+    }
 
     return Disposition::Accepted;
 }
@@ -278,8 +283,10 @@ Disposition Oracle::handle(const Replace& command) {
                        .new_total_quantity = command.new_total_quantity,
                        .leaves = new_leaves});
 
-    if (best_maker(new_order.side, new_order.price) != live_.end() or
-        command.tif == TimeInForce::Ioc) {
+    // SPEC §6.2: step 2 only in continuous trading. In pre-open, step 3.
+    if (phase_ == TradingPhase::Continuous and
+        (best_maker(new_order.side, new_order.price) != live_.end() or
+         command.tif == TimeInForce::Ioc)) {
         emit(EventChannel::PublicMarket,
              PublicOrderDeleted{.order_id = command.old_order_id});
 

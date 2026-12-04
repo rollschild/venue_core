@@ -1282,6 +1282,53 @@ TEST_CASE("oracle: golden trace 3c, rejects in the pre-open auction",
     CHECK(oracle.live_orders() == 1);
 }
 
+TEST_CASE("oracle: golden trace 3d, the pre-open auction does not match",
+          "[oracle][golden]") {
+    // docs/golden_traces.md, trace 3d.
+    testing::Oracle oracle{VenueConfig{.start_in_auction = true}};
+    const std::vector<Step> steps{
+        accepted("seq 1: rests",
+                 submit(CommandSequence{1}, OrderId{1}, Side::Sell, Price{100},
+                        Quantity{10}),
+                 {private_event(1, OrderAccepted{.order_id = OrderId{1},
+                                                 .side = Side::Sell,
+                                                 .price = Price{100},
+                                                 .quantity = Quantity{10},
+                                                 .tif = TimeInForce::Gtc}),
+                  public_event(2, PublicAddOrder{.order_id = OrderId{1},
+                                                 .side = Side::Sell,
+                                                 .price = Price{100},
+                                                 .quantity = Quantity{10}})}),
+        accepted("seq 2: crosses the ask but does not match",
+                 submit(CommandSequence{2}, OrderId{2}, Side::Buy, Price{101},
+                        Quantity{10}),
+                 {private_event(3, OrderAccepted{.order_id = OrderId{2},
+                                                 .side = Side::Buy,
+                                                 .price = Price{101},
+                                                 .quantity = Quantity{10},
+                                                 .tif = TimeInForce::Gtc}),
+                  public_event(4, PublicAddOrder{.order_id = OrderId{2},
+                                                 .side = Side::Buy,
+                                                 .price = Price{101},
+                                                 .quantity = Quantity{10}})}),
+        accepted(
+            "seq 3: replace inside the bid uses step 3",
+            replace(CommandSequence{3}, OrderId{1}, OrderId{3}, Price{99},
+                    Quantity{10}),
+            {private_event(5, OrderReplaced{.old_order_id = OrderId{1},
+                                            .new_order_id = OrderId{3},
+                                            .price = Price{99},
+                                            .new_total_quantity = Quantity{10},
+                                            .leaves = Quantity{10}}),
+             public_event(6, PublicOrderReplaced{.old_order_id = OrderId{1},
+                                                 .new_order_id = OrderId{3},
+                                                 .price = Price{99},
+                                                 .quantity = Quantity{10}})}),
+    };
+    run_steps(oracle, steps);
+    CHECK(oracle.live_orders() == 2);
+}
+
 TEST_CASE("oracle: golden trace 4, a replace that can trade",
           "[oracle][golden]") {
     // docs/golden_traces.md, trace 4. The default VenueConfig.

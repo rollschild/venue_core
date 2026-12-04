@@ -75,6 +75,22 @@ static_assert(noexcept(Quantity{1} + Quantity{1}));
 static_assert(noexcept(Quantity{1} - Quantity{1}));
 static_assert(noexcept(opposite(Side::Buy)));
 
+static_assert([] {
+    auto q1 = Quantity{7};
+    auto q2 = Quantity{5};
+    return (q1 -= q2).value;
+}() == 2);
+static_assert([] {
+    auto q1 = Quantity{7};
+    auto q2 = Quantity{5};
+    return (q1 += q2).value;
+}() == 12);
+static_assert([] {
+    auto q1 = Quantity{7};
+    auto q2 = Quantity{5};
+    return &(q1 -= q2) == &q1;
+}());
+
 // `declval`: lets compiler inspect an expression without constructing an object
 // no object is created;
 // `valid()` is not executed;
