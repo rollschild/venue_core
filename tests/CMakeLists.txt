@@ -8,6 +8,7 @@ add_executable(
     oracle.cpp
     test_oracle.cpp
     test_engine.cpp
+    test_golden.cpp
 )
 target_link_libraries(
     venue_core_tests

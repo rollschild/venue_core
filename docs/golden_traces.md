@@ -711,6 +711,106 @@ seq 3  Replace old 1, new 3, price 99, new total 10, GTC
 
 Totals: 3 commands, 6 events, no fill, 2 live orders.
 
+### Trace 3e: every SubmitLimit reject, on the oracle and the engine
+
+This trace has `SubmitLimit` commands only, so the Ph3 engine can run it. It runs on the oracle and on each engine.
+
+Coverage of SPEC §3, `SubmitLimit`:
+
+| Rule | Step |
+|---|---|
+| #1 sequence ≤ last; a reject uses its sequence | (a) seq 1 again; (a) seq 7 again |
+| #2 `session_unique`: a live ID; the ID of a filled order | (a) seq 2; (a) seq 11 |
+| #2 `strictly_increasing`: an equal ID; a lower ID | (c) seq 2; (c) seq 3 |
+| #3 below `min_price`; above `max_price`; the two limits accepted | (a) seq 3, 4; (a) seq 8, 9 |
+| #4 quantity 0; above `max_order_quantity`; the maximum accepted | (a) seq 5, 6; (a) seq 9 |
+| #5 IOC in the auction | (b) seq 1 |
+| Two faults: the first check wins | (a) seq 7 (#3 before #4); (b) seq 2 (#4 before #5) |
+| A rejected ID is not recorded | (a) seq 8; (b) seq 3; (c) seq 5 |
+
+(a) Configuration: the default (continuous, `session_unique`, collar [1, 4096], `max_order_quantity` 10⁹).
+
+```
+seq 1  SubmitLimit id 1  Buy 10 @ 100 GTC
+  #1  PRV OrderAccepted{order 1, Buy, 100, qty 10, Gtc}
+  #2  PUB AddOrder{order 1, Buy, 100, qty 10}
+
+seq 1  SubmitLimit id 2  Buy 10 @ 100 GTC          -- seq 1 again
+  #3  PRV OrderRejected{seq 1, order 2, non_monotonic_command_sequence}
+
+seq 2  SubmitLimit id 1  Sell 5 @ 200 GTC
+  #4  PRV OrderRejected{seq 2, order 1, duplicate_order_id}          -- order 1 is live
+
+seq 3  SubmitLimit id 3  Buy 10 @ 0 GTC
+  #5  PRV OrderRejected{seq 3, order 3, invalid_price}
+
+seq 4  SubmitLimit id 3  Buy 10 @ 4097 GTC
+  #6  PRV OrderRejected{seq 4, order 3, invalid_price}
+
+seq 5  SubmitLimit id 3  Buy 0 @ 100 GTC
+  #7  PRV OrderRejected{seq 5, order 3, invalid_quantity}
+
+seq 6  SubmitLimit id 3  Buy 1000000001 @ 100 GTC
+  #8  PRV OrderRejected{seq 6, order 3, invalid_quantity}
+
+seq 7  SubmitLimit id 3  Buy 0 @ 0 GTC
+  #9  PRV OrderRejected{seq 7, order 3, invalid_price}               -- #3 before #4
+
+seq 7  SubmitLimit id 3  Buy 10 @ 100 GTC          -- seq 7 again
+  #10 PRV OrderRejected{seq 7, order 3, non_monotonic_command_sequence}
+
+seq 8  SubmitLimit id 3  Buy 1 @ 1 GTC
+  #11 PRV OrderAccepted{order 3, Buy, 1, qty 1, Gtc}
+  #12 PUB AddOrder{order 3, Buy, 1, qty 1}                           -- rejected ID 3 is fresh
+
+seq 9  SubmitLimit id 4  Sell 1000000000 @ 4096 GTC
+  #13 PRV OrderAccepted{order 4, Sell, 4096, qty 1000000000, Gtc}
+  #14 PUB AddOrder{order 4, Sell, 4096, qty 1000000000}
+
+seq 10 SubmitLimit id 5  Sell 10 @ 100 IOC
+  #15 PRV OrderAccepted{order 5, Sell, 100, qty 10, Ioc}
+  #16 PRV OrderExecuted{order 1, match 1, 100, qty 10, leaves 0, Maker}
+  #17 PRV OrderExecuted{order 5, match 1, 100, qty 10, leaves 0, Taker}
+  #18 PUB OrderExecuted{order 1, match 1, qty 10}
+  #19 PUB Trade{match 1, 100, qty 10, aggressor Sell}               -- order 1 is filled
+
+seq 11 SubmitLimit id 1  Buy 1 @ 50 GTC
+  #20 PRV OrderRejected{seq 11, order 1, duplicate_order_id}         -- a filled ID stays used
+
+  Book after seq 11:  bids  1: order 3 (1)   asks  4096: order 4 (1000000000)
+```
+
+(b) Configuration: `VenueConfig{.start_in_auction = true}`.
+
+```
+seq 1  SubmitLimit id 1  Buy 5 @ 100 IOC
+  #1  PRV OrderRejected{seq 1, order 1, ioc_in_auction}
+seq 2  SubmitLimit id 1  Buy 0 @ 100 IOC
+  #2  PRV OrderRejected{seq 2, order 1, invalid_quantity}            -- #4 before #5
+seq 3  SubmitLimit id 1  Buy 5 @ 100 GTC
+  #3  PRV OrderAccepted{order 1, Buy, 100, qty 5, Gtc}
+  #4  PUB AddOrder{order 1, Buy, 100, qty 5}
+```
+
+(c) Configuration: `VenueConfig{.id_policy = IdPolicy::StrictlyIncreasing}`.
+
+```
+seq 1  SubmitLimit id 10 Buy 1 @ 100 GTC
+  #1  PRV OrderAccepted{order 10, Buy, 100, qty 1, Gtc}
+  #2  PUB AddOrder{order 10, Buy, 100, qty 1}
+seq 2  SubmitLimit id 10 Buy 1 @ 100 GTC
+  #3  PRV OrderRejected{seq 2, order 10, non_increasing_order_id}    -- equal
+seq 3  SubmitLimit id 5  Buy 1 @ 100 GTC
+  #4  PRV OrderRejected{seq 3, order 5, non_increasing_order_id}     -- lower
+seq 4  SubmitLimit id 20 Buy 1 @ 0 GTC
+  #5  PRV OrderRejected{seq 4, order 20, invalid_price}
+seq 5  SubmitLimit id 11 Buy 1 @ 100 GTC
+  #6  PRV OrderAccepted{order 11, Buy, 100, qty 1, Gtc}
+  #7  PUB AddOrder{order 11, Buy, 100, qty 1}                        -- the rejected 20 did not move the mark
+```
+
+Totals: (a) 13 commands, 20 events, 1 fill, 2 live orders; (b) 3 commands, 4 events, 1 live order; (c) 5 commands, 7 events, 2 live orders.
+
 ## Trace 4: a replace that can trade
 
 It pins SPEC §6.2 Replace step 2:
