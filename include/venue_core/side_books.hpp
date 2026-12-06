@@ -13,6 +13,7 @@
 #define VENUE_CORE_SIDE_BOOKS_HPP
 
 #include <cstddef>
+#include <format>
 #include <map>
 #include <string>
 #include <venue_core/fifo.hpp>
@@ -85,8 +86,19 @@ class MapSideBook {
         }
     }
 
-    // The map keeps the order of the levels. audit() checks the levels.
-    [[nodiscard]] std::string self_check() const { return {}; }
+    // Check that each map key is equal to the price of its level. Return one
+    // line for each fault.
+    [[nodiscard]] std::string self_check() const {
+        std::string res{};
+        for (const auto& [key, level] : levels_) {
+            if (key != level.price) {
+                res += std::format("{}: map key {} != level price {}.\n",
+                                   S == Side::Buy ? "buy" : "sell", key.value,
+                                   level.price.value);
+            }
+        }
+        return res;
+    }
 
    private:
     Map levels_;

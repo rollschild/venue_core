@@ -7,6 +7,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <format>
+#include <iterator>
+#include <numeric>
 #include <string>
 #include <unordered_set>
 #include <variant>
@@ -67,8 +70,18 @@ class Engine {
 
     // Check the invariants of DESIGN.md §1.4. Return an empty string if they
     // all hold. Else return one line for each fault.
-    // TODO(human): step 4 of 4. Write audit() and audit_side().
-    [[nodiscard]] std::string audit() const { return "audit: not written"; }
+    [[nodiscard]] std::string audit() const {
+        std::string res{};
+        const Price best_bid = audit_side<Side::Buy>(res);
+        const Price best_ask = audit_side<Side::Sell>(res);
+
+        if (phase_ == TradingPhase::Continuous and !bids_.empty() and
+            !asks_.empty() and best_bid >= best_ask) {
+            res += "in Continuous phase best bid and best ask crossed.\n";
+        }
+
+        return res;
+    }
 
    private:
     template <Side S>
@@ -219,6 +232,55 @@ class Engine {
         } else if (phase_ == TradingPhase::Continuous) {
             match_and_rest<S>(taker, command.tif);
         }
+    }
+
+    template <Side S>
+    [[nodiscard]] Price audit_side(std::string& res) const {
+        auto first_level{true};
+        Price best_price{0};
+        const auto check = [&res, &first_level,
+                            &best_price](const auto& level) {
+            if (level.fifo.empty()) {
+                res += "level is empty.\n";
+            }
+            if (first_level) {
+                best_price = level.price;
+                first_level = false;
+            }
+
+            Quantity running_total{0};
+            bool order_checked{false};
+            bool priority_checked{false};
+            for (auto it = level.fifo.cbegin(); it != level.fifo.cend(); ++it) {
+                if (!order_checked and
+                    (it->leaves <= Quantity{0} or
+                     it->total != (it->filled + it->leaves) or it->side != S or
+                     it->price != level.price)) {
+                    res += std::format("invalid order in FIFO of price {}.\n",
+                                       level.price.value);
+                    order_checked = true;
+                }
+                if (!priority_checked and it != level.fifo.cbegin() and
+                    (it->priority <= std::prev(it)->priority)) {
+                    priority_checked = true;
+                    res += std::format(
+                        "invalid priority sequence in FIFO of price {}.\n",
+                        level.price.value);
+                }
+                running_total += it->leaves;
+            }
+
+            if (level.total != running_total) {
+                res +=
+                    "total of each level is not equal to the sum of the leaves "
+                    "in its FIFO.\n";
+            }
+        };
+
+        book<S>().for_each_level(check);
+        res += book<S>().self_check();
+
+        return best_price;
     }
 
     // TODO(Ph4): Cancel, Reduce, Replace and the Uncross rejects need the
