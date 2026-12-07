@@ -37,7 +37,9 @@ inline int check_events(const std::span<const VenueEventEnvelope>& actual,
 template <class Venue>
 void check_audit(const Venue& venue) {
     if constexpr (requires { venue.audit(); }) {
-        CHECK(venue.audit().empty());
+        const auto faults = venue.audit();
+        INFO(faults);
+        CHECK(faults.empty());
     }
 }
 

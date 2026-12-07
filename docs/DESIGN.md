@@ -73,3 +73,61 @@ K is the number of fills. The cache-line counts are estimates for a cold cache. 
 - Ph4: `Cancel`, `Reduce`, `Replace`, the `Uncross` rejects, and the order locator. Until Ph4, these commands stop the process.
 - Ph8: the uncross.
 - Ph3 exit: test 1 and golden trace 1 pass on `Engine<MapSideBook>`. The `SubmitLimit` rejects are correct. `audit()` is empty after each command.
+
+## 2. Order locator (Ph4)
+
+### 2.1 Interface
+
+The engine finds a live order by its ID through the locator. `Cancel`, `Reduce` and `Replace` use it. The client sets the order IDs, so the venue uses a hash map.
+
+`Engine<BookT, IdMapT>` uses `IdMapT<Locator>`. `IdMapT` defaults to `StdIdMap` (`include/venue_core/id_maps.hpp`).
+
+| Member              | Contract                                                                  | Cost (`StdIdMap`)     |
+| ------------------- | ------------------------------------------------------------------------- | --------------------- |
+| `reserve(n)`        | Makes space for `n` entries. The engine calls it once, at startup.        | O(n)                  |
+| `find(id)`          | The entry of `id`, or `end()`.                                            | O(1) average          |
+| `emplace(id, loc)`  | Adds an entry. Precondition: `id` is not in the map. Counts each rehash. | O(1) average          |
+| `erase(it)`         | Removes the entry.                                                        | O(1) average          |
+| `size()`            | The number of entries.                                                    | O(1)                  |
+| `rehashes()`        | The number of rehashes since startup. After startup, it must stay at 0.   | O(1)                  |
+
+Do not keep a map iterator after an `emplace` or an `erase`. An open-addressing map (Ph9) moves its entries on both operations.
+
+### 2.2 Data layout
+
+- `Locator` is `std::variant<BidLoc, AskLoc>`. The alternative is the side of the order.
+- `BidLoc` and `AskLoc` hold the level handle and the FIFO iterator of the order.
+- The two sides have different handle types. Thus one struct cannot hold both sides.
+- `StdIdMap` is `std::unordered_map`: one heap node for each entry, and a bucket array.
+
+### 2.3 Cost of each operation
+
+| Operation              | Time                     | Heap                              |
+| ---------------------- | ------------------------ | --------------------------------- |
+| Cancel                 | O(1) average             | frees 1 list node and 1 map node; frees a level node if the level is empty |
+| Reduce, leaves > 0     | O(1) average             | none                              |
+| Reduce, leaves = 0     | as a cancel              | as a cancel                       |
+| Replace                | a cancel, then a submit  | a cancel, then a submit           |
+
+### 2.4 Invariant
+
+`audit()` also checks this invariant:
+
+6. The locator has one entry for each order in a FIFO, and no other entries. Each entry points to an order with the same ID.
+
+Each path that adds or removes an order keeps this invariant:
+
+| Path                              | Locator change                                         |
+| --------------------------------- | ------------------------------------------------------ |
+| `insert_to_book`                  | Add the entry of the new order.                        |
+| `match_and_rest`, maker leaves 0  | Erase the entry of the maker.                          |
+| `Cancel`                          | Erase the entry.                                       |
+| `Reduce`, new leaves > 0          | No change. The order keeps its place.                  |
+| `Reduce`, new leaves = 0          | Erase the entry.                                       |
+| `Replace`                         | Erase the old entry. The new order goes through `SubmitLimit` steps 2–3. |
+
+### 2.5 Ph4 scope
+
+- Ph4: the locator, `Cancel`, `Reduce`, `Replace`, and the `Uncross` checks #1–#3.
+- Ph8: the uncross. Until Ph8, an `Uncross` that passes its checks stops the process.
+- Ph4 exit: each golden trace and the reject-sequence test pass on `Engine<MapSideBook>`. `audit()` is empty after each command.

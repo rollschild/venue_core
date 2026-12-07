@@ -11,10 +11,12 @@
 #include <iterator>
 #include <numeric>
 #include <string>
+#include <type_traits>
 #include <unordered_set>
 #include <variant>
 #include <vector>
 #include <venue_core/fifo.hpp>
+#include <venue_core/id_maps.hpp>
 #include <venue_core/messages.hpp>
 #include <venue_core/side_books.hpp>
 #include <venue_core/types.hpp>
@@ -22,8 +24,9 @@
 namespace venue_core {
 
 // BookT is a side-book template (side_books.hpp). BookT<Side::Buy> holds the
-// bids and BookT<Side::Sell> holds the asks. Ph9 adds more side-book types.
-template <template <Side> class BookT>
+// bids and BookT<Side::Sell> holds the asks. IdMapT is the map from an order
+// ID to its locator (id_maps.hpp). Ph9 adds more types of each.
+template <template <Side> class BookT, template <class> class IdMapT = StdIdMap>
 class Engine {
    public:
     using BidBook = BookT<Side::Buy>;
@@ -37,6 +40,7 @@ class Engine {
           bids_{config},
           asks_{config} {
         events_.reserve(initial_event_capacity);
+        locator_.reserve(config_.expected_live_orders);
         if (config_.id_policy == IdPolicy::SessionUnique) {
             used_ids_.reserve(config_.expected_live_orders);
         }
@@ -57,13 +61,7 @@ class Engine {
 
     // Ph3: the sum of the FIFO sizes. Ph4: the size of the locator.
     [[nodiscard]] std::size_t live_orders() const noexcept {
-        std::size_t count = 0;
-        const auto add = [&count](const auto& level) {
-            count += level.fifo.size();
-        };
-        bids_.for_each_level(add);
-        asks_.for_each_level(add);
-        return count;
+        return locator_.size();
     }
 
     [[nodiscard]] TradingPhase phase() const noexcept { return phase_; }
@@ -72,12 +70,19 @@ class Engine {
     // all hold. Else return one line for each fault.
     [[nodiscard]] std::string audit() const {
         std::string res{};
-        const Price best_bid = audit_side<Side::Buy>(res);
-        const Price best_ask = audit_side<Side::Sell>(res);
+        std::size_t bid_count{0};
+        std::size_t ask_count{0};
+        const Price best_bid = audit_side<Side::Buy>(res, bid_count);
+        const Price best_ask = audit_side<Side::Sell>(res, ask_count);
 
         if (phase_ == TradingPhase::Continuous and !bids_.empty() and
             !asks_.empty() and best_bid >= best_ask) {
             res += "in Continuous phase best bid and best ask crossed.\n";
+        }
+        if (locator_.size() != (bid_count + ask_count)) {
+            res +=
+                "number of orders in locator is not equal to total "
+                "live orders.\n";
         }
 
         return res;
@@ -235,10 +240,10 @@ class Engine {
     }
 
     template <Side S>
-    [[nodiscard]] Price audit_side(std::string& res) const {
+    [[nodiscard]] Price audit_side(std::string& res, std::size_t& count) const {
         auto first_level{true};
         Price best_price{0};
-        const auto check = [&res, &first_level,
+        const auto check = [this, &res, &count, &first_level,
                             &best_price](const auto& level) {
             if (level.fifo.empty()) {
                 res += "level is empty.\n";
@@ -252,28 +257,59 @@ class Engine {
             bool order_checked{false};
             bool priority_checked{false};
             for (auto it = level.fifo.cbegin(); it != level.fifo.cend(); ++it) {
+                ++count;
                 if (!order_checked and
                     (it->leaves <= Quantity{0} or
                      it->total != (it->filled + it->leaves) or it->side != S or
                      it->price != level.price)) {
-                    res += std::format("invalid order in FIFO of price {}.\n",
-                                       level.price.value);
+                    res += std::format(
+                        "invalid {} order {} in FIFO of price {}.\n",
+                        it->side == Side::Buy ? "buy" : "sell", it->id.value,
+                        level.price.value);
                     order_checked = true;
                 }
                 if (!priority_checked and it != level.fifo.cbegin() and
                     (it->priority <= std::prev(it)->priority)) {
                     priority_checked = true;
                     res += std::format(
-                        "invalid priority sequence in FIFO of price {}.\n",
+                        "invalid priority sequence for {} order {} in FIFO of "
+                        "price {}.\n",
+                        it->side == Side::Buy ? "buy" : "sell", it->id.value,
                         level.price.value);
                 }
+
+                // check locator
+                const auto locator_it = locator_.find(it->id);
+                if (locator_it == locator_.end()) {
+                    res += std::format("order {} is not in the locator.\n",
+                                       it->id.value);
+                } else if (std::get_if<LocOfSide<S>>(&(locator_it->second)) ==
+                           nullptr) {
+                    res += std::format(
+                        "order {} in the locator has the wrong side.\n",
+                        it->id.value);
+                } else if (auto* entry =
+                               std::get_if<LocOfSide<S>>(&locator_it->second);
+                           entry == nullptr) {
+                    res += std::format("order {} is not in the locator.\n",
+                                       it->id.value);
+
+                } else {
+                    if (&(*entry->fifo_it) != &(*it)) {
+                        res +=
+                            std::format("wrong order {} is in the locator.\n",
+                                        entry->fifo_it->id.value);
+                    }
+                }
+
                 running_total += it->leaves;
             }
 
             if (level.total != running_total) {
-                res +=
-                    "total of each level is not equal to the sum of the leaves "
-                    "in its FIFO.\n";
+                res += std::format(
+                    "total of price level {} is not equal to the sum of the "
+                    "leaves in its FIFO.\n",
+                    level.price.value);
             }
         };
 
@@ -338,6 +374,12 @@ class Engine {
                                  .aggressor = taker.side});
                 // update level and book
                 if (it->leaves == Quantity{0}) {
+                    // order is fully filled
+                    if (auto locator_it = locator_.find(it->id);
+                        locator_it != locator_.end()) {
+                        locator_.erase(locator_it);
+                    }
+                    // now it is the next order
                     it = orders.erase(it);
                 }
                 if (taker.leaves == Quantity{0}) {
@@ -383,6 +425,11 @@ class Engine {
         auto h = b.find_or_create(order.price);
         b.level(h).fifo.push_back(order);
         b.level(h).total += order.leaves;
+
+        locator_.emplace(
+            order.id,
+            LocOfSide<S>{.level_handle = h,
+                         .fifo_it = std::prev(b.level(h).fifo.end())});
     }
 
     // Append one event with the next venue sequence.
@@ -409,6 +456,22 @@ class Engine {
     BidBook bids_;
     AskBook asks_;
     std::vector<VenueEventEnvelope> events_;
+
+    // Where a live order is (docs/DESIGN.md §2). One entry for each order in a
+    // FIFO, and no other entries. The variant alternative is the side.
+    struct BidLoc {
+        typename BookT<Side::Buy>::Handle level_handle;
+        typename BookT<Side::Buy>::Fifo::iterator fifo_it;
+    };  // 16 bytes
+    struct AskLoc {
+        typename BookT<Side::Sell>::Handle level_handle;
+        typename BookT<Side::Sell>::Fifo::iterator fifo_it;
+    };
+    using Locator = std::variant<BidLoc, AskLoc>;  // 24 bytes
+    template <Side S>
+    using LocOfSide = std::conditional_t<S == Side::Buy, BidLoc, AskLoc>;
+    static_assert(sizeof(Locator) == 24);
+    IdMapT<Locator> locator_;
 };
 
 using MapEngine = Engine<MapSideBook>;

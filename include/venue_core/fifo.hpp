@@ -11,9 +11,9 @@ namespace venue_core {
 // leaves > 0. The book also knows the side. The field stays so that the Ph9
 // pool node (56 B + two 32-bit links) fills one 64-byte cache line.
 struct RestingOrder {
-    OrderId id;
-    Side side{};
-    Price price;
+    OrderId id;       // 8 bytes
+    Side side{};      // 1 byte, at offset 8, 7 bytes of padding
+    Price price;      // 8
     Quantity total;   // the current total; a reduce makes it smaller
     Quantity filled;  // all fills; a replace keeps it
     Quantity leaves;  // the open quantity

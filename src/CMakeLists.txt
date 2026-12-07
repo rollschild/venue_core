@@ -13,6 +13,7 @@ target_sources(
                 "${PROJECT_SOURCE_DIR}/include/venue_core/fifo.hpp"
                 "${PROJECT_SOURCE_DIR}/include/venue_core/side_books.hpp"
                 "${PROJECT_SOURCE_DIR}/include/venue_core/engine.hpp"
+                "${PROJECT_SOURCE_DIR}/include/venue_core/id_maps.hpp"
 )
 
 target_compile_features(venue_core_lib PUBLIC cxx_std_23)
