@@ -240,6 +240,47 @@ class Engine {
     }
 
     template <Side S>
+    void audit_order(const typename BookT<S>::Level& level,
+                     const typename BookT<S>::Fifo::const_iterator& it,
+                     std::string& res) const {
+        if ((it->leaves <= Quantity{0} or
+             it->total != (it->filled + it->leaves) or it->side != S or
+             it->price != level.price)) {
+            res += std::format("invalid {} order {} in FIFO of price {}.\n",
+                               it->side == Side::Buy ? "buy" : "sell",
+                               it->id.value, level.price.value);
+        }
+        if (it != level.fifo.cbegin() and
+            (it->priority <= std::prev(it)->priority)) {
+            res += std::format(
+                "invalid priority sequence for {} order {} in FIFO of "
+                "price {}.\n",
+                it->side == Side::Buy ? "buy" : "sell", it->id.value,
+                level.price.value);
+        }
+
+        // check locator
+        const auto locator_it = locator_.find(it->id);
+        if (locator_it == locator_.end()) {
+            res +=
+                std::format("order {} is not in the locator.\n", it->id.value);
+        } else if (auto* entry = std::get_if<LocOfSide<S>>(&locator_it->second);
+                   entry == nullptr) {
+            // Why using `std::get_if`, not `std::get`?
+            // `std::get<BidLoc>(v)` returns a reference if v is BidLoc,
+            // otherwise throws `std::bad_variant_access`
+            // Under a `noexcept` function the throw call `std::terminate`
+            res += std::format("order {} in the locator has the wrong side.\n",
+                               it->id.value);
+        } else {
+            if (&(*entry->fifo_it) != &(*it)) {
+                res += std::format("wrong order {} is in the locator.\n",
+                                   entry->fifo_it->id.value);
+            }
+        }
+    }
+
+    template <Side S>
     [[nodiscard]] Price audit_side(std::string& res, std::size_t& count) const {
         auto first_level{true};
         Price best_price{0};
@@ -254,54 +295,15 @@ class Engine {
             }
 
             Quantity running_total{0};
-            bool order_checked{false};
-            bool priority_checked{false};
+            // bool order_checked{false};
+            // bool priority_checked{false};
             for (auto it = level.fifo.cbegin(); it != level.fifo.cend(); ++it) {
                 ++count;
-                if (!order_checked and
-                    (it->leaves <= Quantity{0} or
-                     it->total != (it->filled + it->leaves) or it->side != S or
-                     it->price != level.price)) {
-                    res += std::format(
-                        "invalid {} order {} in FIFO of price {}.\n",
-                        it->side == Side::Buy ? "buy" : "sell", it->id.value,
-                        level.price.value);
-                    order_checked = true;
-                }
-                if (!priority_checked and it != level.fifo.cbegin() and
-                    (it->priority <= std::prev(it)->priority)) {
-                    priority_checked = true;
-                    res += std::format(
-                        "invalid priority sequence for {} order {} in FIFO of "
-                        "price {}.\n",
-                        it->side == Side::Buy ? "buy" : "sell", it->id.value,
-                        level.price.value);
-                }
-
-                // check locator
-                const auto locator_it = locator_.find(it->id);
-                if (locator_it == locator_.end()) {
-                    res += std::format("order {} is not in the locator.\n",
-                                       it->id.value);
-                } else if (std::get_if<LocOfSide<S>>(&(locator_it->second)) ==
-                           nullptr) {
-                    res += std::format(
-                        "order {} in the locator has the wrong side.\n",
-                        it->id.value);
-                } else if (auto* entry =
-                               std::get_if<LocOfSide<S>>(&locator_it->second);
-                           entry == nullptr) {
-                    res += std::format("order {} is not in the locator.\n",
-                                       it->id.value);
-
-                } else {
-                    if (&(*entry->fifo_it) != &(*it)) {
-                        res +=
-                            std::format("wrong order {} is in the locator.\n",
-                                        entry->fifo_it->id.value);
-                    }
-                }
-
+                // `this->template` is needed here.
+                // Because `this` depends on the template paramters, the
+                // compiler has to be told that `audit_order` is a template;
+                // otherwise it parses the `<` as "less than"
+                this->template audit_order<S>(level, it, res);
                 running_total += it->leaves;
             }
 
@@ -319,10 +321,13 @@ class Engine {
         return best_price;
     }
 
-    // TODO(Ph4): Cancel, Reduce, Replace and the Uncross rejects need the
-    // order locator. Until Ph4 they stop the process. A stop is safer than a
-    // wrong result that looks correct.
+    // SPEC §3 Cancel checks #1-#2, then §6.2 Cancel.
+    // TODO(human): step 2 of 5. Remove the order through the locator.
     Disposition apply(const Cancel& /*command*/) { std::abort(); }
+
+    // TODO(Ph4, steps 3-5): Reduce, Replace and the Uncross checks. Until then
+    // they stop the process. A stop is safer than a wrong result that looks
+    // correct.
     Disposition apply(const Reduce& /*command*/) { std::abort(); }
     Disposition apply(const Replace& /*command*/) { std::abort(); }
     Disposition apply(const Uncross& /*command*/) { std::abort(); }

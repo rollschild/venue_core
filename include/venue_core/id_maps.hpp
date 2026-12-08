@@ -9,9 +9,9 @@
 #ifndef VENUE_CORE_ID_MAPS_HPP
 #define VENUE_CORE_ID_MAPS_HPP
 
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <unordered_map>
 #include <utility>
 #include <venue_core/types.hpp>
@@ -42,8 +42,9 @@ class StdIdMap {
     // Add a new entry. Precondition: id is not in the map.
     void emplace(OrderId id, V value) {
         const auto cap = map_.bucket_count();
-        const bool inserted = map_.try_emplace(id, std::move(value)).second;
-        assert(inserted && "precondition: the ID is not in the map.");
+        if (!map_.try_emplace(id, std::move(value)).second) {
+            std::abort();
+        }
         if (map_.bucket_count() != cap) {
             ++rehashes_;
         }
