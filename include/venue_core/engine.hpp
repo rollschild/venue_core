@@ -104,7 +104,8 @@ class Engine {
         typename BookT<Side::Sell>::Handle level_handle;
         typename BookT<Side::Sell>::Fifo::iterator fifo_it;
     };
-    using Locator = std::variant<BidLoc, AskLoc>;  // 24 bytes
+    using Locator =
+        std::variant<BidLoc, AskLoc>;  // 24 bytes: index byte plus padding
     template <Side S>
     using LocOfSide = std::conditional_t<S == Side::Buy, BidLoc, AskLoc>;
 
