@@ -4,6 +4,7 @@ Each trace is a list of commands and the full list of events that they must make
 Work out the events by hand from `SPEC.md` only.
 Do not use the oracle or the engine to get the expected events.
 The tests in `tests/` copy these lists. The oracle and every engine must give them exactly.
+`tests/test_golden.cpp` runs each trace on each venue twice: with the default locator reserve, and with no reserve.
 
 ## Format
 
@@ -713,7 +714,7 @@ Totals: 3 commands, 6 events, no fill, 2 live orders.
 
 ### Trace 3e: every SubmitLimit reject, on the oracle and the engine
 
-This trace has `SubmitLimit` commands only, so the Ph3 engine can run it. It runs on the oracle and on each engine.
+This trace has `SubmitLimit` commands only, so the Ph3 engine can run it. Since Ph4, every trace runs on the oracle and on each engine.
 
 Coverage of SPEC §3, `SubmitLimit`:
 

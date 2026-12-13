@@ -1,9 +1,11 @@
-// Helpers for the golden tests. The oracle tests and the engine tests use them.
+// Helpers for the golden tests. The oracle and each engine run the same tests.
 #ifndef VENUE_CORE_TESTS_GOLDEN_SUPPORT_HPP
 #define VENUE_CORE_TESTS_GOLDEN_SUPPORT_HPP
 
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <cstddef>
 #include <cstdint>
 #include <ranges>
 #include <span>
@@ -31,6 +33,16 @@ inline int check_events(const std::span<const VenueEventEnvelope>& actual,
     }
 
     return (actual.size() > size or expected.size() > size) ? pos : -1;
+}
+
+// The configuration of one golden run. Each test runs twice: with the default
+// locator reserve, and with no reserve. With no reserve, the locator starts
+// with 2 buckets (libstdc++) and rehashes when the trace has more live orders.
+// The events must be the same in both runs. The oracle has no locator.
+inline VenueConfig golden_config(VenueConfig config = {}) {
+    config.expected_live_orders =
+        GENERATE(std::size_t{1} << 16U, std::size_t{0});
+    return config;
 }
 
 // If the venue has audit(), check that audit() finds no fault.

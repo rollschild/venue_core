@@ -6,7 +6,6 @@ add_executable(
     test_types.cpp
     test_messages.cpp
     oracle.cpp
-    test_oracle.cpp
     test_engine.cpp
     test_golden.cpp
 )
