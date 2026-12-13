@@ -501,8 +501,137 @@ class Engine {
 
     // SPEC §3 Replace checks #1-#7, then §6.2 Replace. The old order leaves
     // the book first. The new order gets a new priority.
-    // TODO(human): step 4 of 5.
-    Disposition apply(const Replace& /*command*/) { std::abort(); }
+    Disposition apply(const Replace& command) {
+        if (!sequence_in_order(command.command_sequence)) {
+            emit(EventChannel::PrivateOrder,
+                 ReplaceRejected{
+                     .command_sequence = command.command_sequence,
+                     .old_order_id = command.old_order_id,
+                     .new_order_id = command.new_order_id,
+                     .reason = RejectReason::NonMonotonicCommandSequence});
+            return Disposition::Rejected;
+        }
+
+        last_command_sequence_ = command.command_sequence;
+
+        auto it = locator_.find(command.old_order_id);
+        if (it == locator_.end()) {
+            emit(EventChannel::PrivateOrder,
+                 ReplaceRejected{
+                     .command_sequence = command.command_sequence,
+                     .old_order_id = command.old_order_id,
+                     .new_order_id = command.new_order_id,
+                     .reason = RejectReason::UnknownOrTerminalOrderId});
+            return Disposition::Rejected;
+        }
+
+        if (!id_is_fresh(command.new_order_id)) {
+            const RejectReason reason =
+                config_.id_policy == IdPolicy::SessionUnique
+                    ? RejectReason::DuplicateReplacementId
+                    : RejectReason::NonIncreasingOrderId;
+            emit(EventChannel::PrivateOrder,
+                 ReplaceRejected{.command_sequence = command.command_sequence,
+                                 .old_order_id = command.old_order_id,
+                                 .new_order_id = command.new_order_id,
+                                 .reason = reason});
+            return Disposition::Rejected;
+        }
+
+        if (!price_in_collar(command.new_price)) {
+            emit(EventChannel::PrivateOrder,
+                 ReplaceRejected{.command_sequence = command.command_sequence,
+                                 .old_order_id = command.old_order_id,
+                                 .new_order_id = command.new_order_id,
+                                 .reason = RejectReason::InvalidPrice});
+            return Disposition::Rejected;
+        }
+        if (!quantity_valid(command.new_total_quantity)) {
+            emit(EventChannel::PrivateOrder,
+                 ReplaceRejected{.command_sequence = command.command_sequence,
+                                 .old_order_id = command.old_order_id,
+                                 .new_order_id = command.new_order_id,
+                                 .reason = RejectReason::InvalidQuantity});
+            return Disposition::Rejected;
+        }
+
+        return std::visit(
+            [this, &command, it](const auto loc) {
+                constexpr Side S =
+                    std::is_same_v<std::remove_cvref_t<decltype(loc)>, BidLoc>
+                        ? Side::Buy
+                        : Side::Sell;
+
+                return this->template handle_replace<S>(command, loc, it);
+            },
+            it->second);
+    }
+
+    template <Side S>
+    Disposition handle_replace(const Replace& command, const LocOfSide<S>& loc,
+                               IdMapT<Locator>::iterator locator_it) {
+        const auto old_order_it = loc.fifo_it;
+        if (command.new_total_quantity <= old_order_it->filled) {
+            emit(EventChannel::PrivateOrder,
+                 ReplaceRejected{
+                     .command_sequence = command.command_sequence,
+                     .old_order_id = command.old_order_id,
+                     .new_order_id = command.new_order_id,
+                     .reason = RejectReason::ReplacementBelowFilledQuantity});
+            return Disposition::Rejected;
+        }
+        if (command.tif == TimeInForce::Ioc and
+            phase_ == TradingPhase::PreOpen) {
+            emit(EventChannel::PrivateOrder,
+                 ReplaceRejected{.command_sequence = command.command_sequence,
+                                 .old_order_id = command.old_order_id,
+                                 .new_order_id = command.new_order_id,
+                                 .reason = RejectReason::IocInAuction});
+            return Disposition::Rejected;
+        }
+
+        accept_id(command.new_order_id);
+
+        const auto new_order = RestingOrder{
+            .id = command.new_order_id,
+            .side = old_order_it->side,
+            .price = command.new_price,
+            .total = command.new_total_quantity,
+            .filled = old_order_it->filled,
+            .leaves = command.new_total_quantity - old_order_it->filled,
+            .priority = PrioritySequence{0}};
+        remove_order<S>(locator_it, loc);
+
+        emit(EventChannel::PrivateOrder,
+             OrderReplaced{.old_order_id = command.old_order_id,
+                           .new_order_id = command.new_order_id,
+                           .price = command.new_price,
+                           .new_total_quantity = command.new_total_quantity,
+                           .leaves = new_order.leaves});
+
+        // SPEC §6.2: step 2 only in continuous trading. In pre-open, step 3.
+        auto& maker_book = book<opposite(S)>();
+        if (phase_ == TradingPhase::Continuous and
+            ((!maker_book.empty() and
+              crosses<S>(new_order.price,
+                         maker_book.level(maker_book.best_handle()).price)) or
+             command.tif == TimeInForce::Ioc)) {
+            emit(EventChannel::PublicMarket,
+                 PublicOrderDeleted{.order_id = command.old_order_id});
+
+            match_and_rest<S>(new_order, command.tif);
+        } else {
+            emit(EventChannel::PublicMarket,
+                 PublicOrderReplaced{.old_order_id = command.old_order_id,
+                                     .new_order_id = command.new_order_id,
+                                     .price = command.new_price,
+                                     .quantity = new_order.leaves});
+
+            insert_to_book<S>(new_order);
+        }
+
+        return Disposition::Accepted;
+    }
 
     // TODO(Ph4, step 5): the Uncross checks #1-#3. Until then it stops the
     // process. A stop is safer than a wrong result that looks correct.
@@ -514,11 +643,13 @@ class Engine {
     template <Side S>
     void match_and_rest(RestingOrder taker, TimeInForce tif) {
         auto& maker_book = book<opposite(S)>();
-        auto maker_it = maker_book.best_handle();
-        while (taker.leaves > Quantity{0} and !maker_book.empty() and
-               crosses<S>(taker.price, maker_book.level(maker_it).price)) {
+        while (taker.leaves > Quantity{0} and !maker_book.empty()) {
+            const auto maker_it = maker_book.best_handle();
             auto& level = maker_book.level(maker_it);
-            auto price = level.price;
+            if (!crosses<S>(taker.price, level.price)) {
+                break;
+            }
+            const auto price = level.price;
             auto& orders = level.fifo;
             for (auto it = orders.begin(); it != orders.end();) {
                 const auto q = std::min(it->leaves, taker.leaves);
@@ -570,7 +701,6 @@ class Engine {
             if (orders.empty()) {
                 // this price/level leaving the book
                 maker_book.erase_level(maker_it);
-                maker_it = maker_book.best_handle();
             }
         }
 
