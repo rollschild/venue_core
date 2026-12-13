@@ -9,7 +9,6 @@
 #include <cstdlib>
 #include <format>
 #include <iterator>
-#include <numeric>
 #include <string>
 #include <type_traits>
 #include <unordered_set>
@@ -633,9 +632,34 @@ class Engine {
         return Disposition::Accepted;
     }
 
-    // TODO(Ph4, step 5): the Uncross checks #1-#3. Until then it stops the
-    // process. A stop is safer than a wrong result that looks correct.
-    Disposition apply(const Uncross& /*command*/) { std::abort(); }
+    // SPEC §3 Uncross checks #1-#3. A reject is a PRV ControlRejected.
+    // The accepted path is the auction (Ph8).
+    Disposition apply(const Uncross& command) {
+        if (!sequence_in_order(command.command_sequence)) {
+            emit(EventChannel::PrivateOrder,
+                 ControlRejected{
+                     .command_sequence = command.command_sequence,
+                     .reason = RejectReason::NonMonotonicCommandSequence});
+            return Disposition::Rejected;
+        }
+
+        last_command_sequence_ = command.command_sequence;
+
+        if (phase_ != TradingPhase::PreOpen) {
+            emit(EventChannel::PrivateOrder,
+                 ControlRejected{.command_sequence = command.command_sequence,
+                                 .reason = RejectReason::NotInAuction});
+            return Disposition::Rejected;
+        }
+        if (!price_in_collar(command.reference_price)) {
+            emit(EventChannel::PrivateOrder,
+                 ControlRejected{.command_sequence = command.command_sequence,
+                                 .reason = RejectReason::InvalidPrice});
+            return Disposition::Rejected;
+        }
+
+        std::abort();
+    }
 
     // SPEC §6.1 and §6.2 SubmitLimit steps 2-3. The taker is on side S and is
     // not in the book. The caller emitted OrderAccepted. Fill groups first,
