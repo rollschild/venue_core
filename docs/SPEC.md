@@ -201,3 +201,90 @@ The oracle and `audit()` check these after each command.
 ## 7. Later (leave empty today)
 
 Auction (Ph8) · snapshot (Ph10)
+
+## 8. Text formats (Ph5)
+
+The venue reads commands as text lines. It writes events and its state as text. Replay and the tests compare this text, or its digest. Each value has one spelling.
+
+### 8.1 Command lines
+
+Each line holds one command. One comma separates two fields. There are no spaces.
+
+| Type | Line                                                       | Command       |
+| ---- | ---------------------------------------------------------- | ------------- |
+| `N`  | `N,<cmd_seq>,<order_id>,<B\|S>,<price>,<qty>,<GTC\|IOC>`   | `SubmitLimit` |
+| `C`  | `C,<cmd_seq>,<order_id>`                                   | `Cancel`      |
+| `D`  | `D,<cmd_seq>,<order_id>,<new_total_qty>`                   | `Reduce`      |
+| `R`  | `R,<cmd_seq>,<old_id>,<new_id>,<price>,<qty>,<GTC\|IOC>`   | `Replace`     |
+| `U`  | `U,<cmd_seq>,<reference_price>`                            | `Uncross`     |
+
+- Integers are decimal. A price is a signed 64-bit integer. Each other integer is an unsigned 64-bit integer.
+- Integer spelling (D3): only the shortest decimal spelling is valid. `0` is valid. A leading zero (`007`, `00`), `-0` and `+` give `bad_integer`.
+- The side is `B` or `S`. The time in force is `GTC` or `IOC`. Only capital letters are valid.
+- The parser checks only the syntax. The engine checks the meaning (§3). Thus `N,1,5,B,0,0,GTC` parses, and the engine rejects it with `invalid_price`.
+- A line ends at `\n`. The last line of a file can have no `\n`. Ph6 adds `\r\n`.
+
+A line that is not valid gives one error: the first error from left to right. The column is a byte offset from the start of the line.
+
+| Error                  | Condition                                              | Column                          |
+| ---------------------- | ------------------------------------------------------ | ------------------------------- |
+| `empty_line`           | The line has no characters.                            | 0                               |
+| `unknown_type`         | The first field is not `N`, `C`, `D`, `R` or `U`.      | 0                               |
+| `missing_field`        | The line ends before a field that is necessary.        | The length of the line          |
+| `bad_integer`          | An integer field is empty, or it is not decimal.       | The start of the field          |
+| `integer_out_of_range` | The value does not fit in the type of the field.       | The start of the field          |
+| `bad_side`             | The side field is not `B` or `S`.                      | The start of the field          |
+| `bad_tif`              | The time-in-force field is not `GTC` or `IOC`.         | The start of the field          |
+| `trailing_characters`  | There are characters after the last field.             | The first character after it    |
+
+### 8.2 Event lines
+
+Each event gives one line: `#<venue_sequence> <channel> <TYPE>`, then `key=value` pairs, then `\n`. The channel word (`PRV` or `PUB`) comes from the envelope. Integers use the shortest decimal spelling. Only a negative price has a `-`.
+
+| Event                 | Line after `#<seq> <channel>`                                     |
+| --------------------- | ----------------------------------------------------------------- |
+| `OrderAccepted`       | `ACCEPT id= side=<B\|S> px= qty= tif=<GTC\|IOC>`                  |
+| `OrderRejected`       | `REJECT cmd= id= reason=`                                         |
+| `CancelRejected`      | `CXL_REJECT cmd= id= reason=`                                     |
+| `ReplaceRejected`     | `RPL_REJECT cmd= old= new= reason=`                               |
+| `ControlRejected`     | `CTL_REJECT cmd= reason=`                                         |
+| `OrderExecuted`       | `EXEC id= match= px= qty= leaves= liq=<M\|T\|A>`                  |
+| `OrderCanceled`       | `CANCELED id= qty= reason=<user\|ioc>`                            |
+| `OrderReduced`        | `REDUCED id= total= leaves= removed=`                             |
+| `OrderReplaced`       | `REPLACED old= new= px= total= leaves=`                           |
+| `PublicAddOrder`      | `ADD id= side=<B\|S> px= qty=`                                    |
+| `PublicOrderExecuted` | `EXEC id= match= qty=`                                            |
+| `PublicOrderCanceled` | `CANCEL id= qty=`                                                 |
+| `PublicOrderDeleted`  | `DELETE id=`                                                      |
+| `PublicOrderReplaced` | `REPLACE old= new= px= qty=`                                      |
+| `PublicTrade`         | `TRADE match= px= qty= aggr=<B\|S>`                               |
+| `PublicCross`         | `CROSS px= qty=`                                                  |
+
+A reason is the name of §3 in lower case, for example `reason=duplicate_order_id`. Example: `#1 PRV ACCEPT id=5 side=B px=100 qty=10 tif=GTC`.
+
+### 8.3 State text
+
+```text
+venue_core.state v1
+seq cmd=<c> prio=<p> event=<e> match=<m> phase=<C|P>
+L B <price> <total> <count>
+O <id> <leaves> <filled> <total> <priority>
+L A <price> <total> <count>
+O <id> <leaves> <filled> <total> <priority>
+```
+
+- `cmd`: the command sequence of the last command that passed check #1. It is 0 at the start.
+- `prio`, `event`, `match`: the next priority, venue sequence and match ID that the venue will give.
+- `phase`: `C` for `Continuous`, `P` for `PreOpen`.
+- `L` lines: the bid levels from the best (highest) to the worst, then the ask levels from the best (lowest) to the worst. `<total>` is the sum of the leaves. `<count>` is the number of orders.
+- `O` lines: after each `L` line, the orders of that level, from the front of the FIFO to the back.
+- An empty book gives only the first two lines.
+- The state text holds no ID state (the used IDs, the highest accepted ID). Ph10 adds it to the snapshot. Thus two venues can have the same state text and still accept different IDs.
+
+### 8.4 Digests
+
+- The digest is FNV-1a 64 over the bytes: offset basis `0xcbf29ce484222325`, prime `0x100000001b3`. Test vectors: `""` gives `cbf29ce484222325`; `"a"` gives `af63dc4c8601ec8c`.
+- The event digest covers all event lines of a run, in order, as one text.
+- The state digest covers the state text after the last command.
+- A digest is 16 lowercase hexadecimal digits.
+- A digest finds a difference. The text shows where the difference is. A digest is not a cryptographic proof.

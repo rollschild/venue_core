@@ -17,7 +17,7 @@ This file holds only diagrams. `SPEC.md` gives the behavior. `DESIGN.md` gives t
 |---|---|
 | 5-minute pitch | L0, L1, F1 |
 | 20-minute deep dive | L0, L1, L2.1, L3.1, L3.3, F1, F2, F4 |
-| 45-minute system design | L0 to L3.3 in order, then F1 to F5 |
+| 45-minute system design | L0 to L3.4 in order, then F1 to F5 |
 
 ## L0. Context
 
@@ -165,6 +165,38 @@ The locator finds a live order by ID in O(1) average. It points into the books. 
  │ ● ├──► ...                        map node (Level)    list node (RestingOrder)
  └───┘
  reserve(expected_live_orders) at startup. rehashes() stays 0 after startup.
+```
+
+## L3.4. Text formats [Ph5]
+
+The three texts of SPEC §8. Each value has one spelling, so equal states give equal bytes.
+
+```text
+   Command line (SPEC §8.1): parse_command ─► VenueCommand ─► format_command ─► the same line
+
+     N,7,42,B,10100,25,GTC
+     │ │ │  │ │     │  └───► tif        GTC | IOC
+     │ │ │  │ │     └──────► qty        u64
+     │ │ │  │ └────────────► price      i64, signed
+     │ │ │  └──────────────► side       B | S
+     │ │ └─────────────────► order_id   u64
+     │ └───────────────────► cmd_seq    u64
+     └─────────────────────► type       N C D R U
+
+   Event line (SPEC §8.2):  #12 PUB TRADE match=3 px=10100 qty=25 aggr=B
+                            ─┬─ ─┬─ ──┬── ──────────────┬───────────────
+                             │   │    │                 └ key=value pairs, a fixed order per type
+                             │   │    └ the event type
+                             │   └ channel from the envelope: PRV | PUB
+                             └ venue sequence
+
+   State text (SPEC §8.3):  venue_core.state v1
+                            seq cmd=7 prio=12 event=40 match=3 phase=C   ◄ hidden counters
+                            L B 10100 25 2                               ◄ bids, best first
+                            O 42 20 0 20 9                               ◄ its orders, FIFO order
+                            O 43 5 0 5 11
+                            L A 10101 10 1                               ◄ asks, best first
+                            O 44 10 0 10 10
 ```
 
 ## F1. `SubmitLimit` that trades, then rests

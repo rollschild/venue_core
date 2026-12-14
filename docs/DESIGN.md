@@ -131,3 +131,60 @@ Each path that adds or removes an order keeps this invariant:
 - Ph4: the locator, `Cancel`, `Reduce`, `Replace`, and the `Uncross` checks #1–#3.
 - Ph8: the uncross. Until Ph8, an `Uncross` that passes its checks stops the process.
 - Ph4 exit: each golden trace and the reject-sequence test pass on `Engine<MapSideBook>`. `audit()` is empty after each command.
+
+## 3. Text formats, replay and digests (Ph5)
+
+### 3.1 Purpose
+
+Replay proves that the engine is deterministic: the same command log gives the same events and the same state on each run and on each engine. The text of SPEC §8 is the comparison artifact. A digest is a short form of the text, for regression checks.
+
+### 3.2 Interface
+
+| File                    | Member                                        | Contract                                                                                       |
+| ----------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `parser.hpp`            | `parse_command(line)` (`noexcept`)            | SPEC §8.1. Returns the command or the first error. No allocation.                             |
+| `parser.hpp`            | `format_command(out, command)`                | Appends the line of the command, without `\n`. `parse_command` of that line gives the command. |
+| `parser.hpp`            | `for_each_line(buf, f)`                       | Calls `f(line)` for each line of `buf`, without `\n`. Delivers a last line that has no `\n`.   |
+| `canonical.hpp`         | `append_event(out, envelope)`                 | Appends the event line of SPEC §8.2, with `\n`.                                                |
+| `canonical.hpp`         | `append_state_header`, `append_level`, `append_order` | Append the lines of SPEC §8.3. The engine and the oracle use the same functions.      |
+| `canonical.hpp`         | `fnv1a64(bytes, h)` (`constexpr`, `noexcept`) | Continues the hash `h` over `bytes`. `fnv1a64(a + b) == fnv1a64(b, fnv1a64(a))`.               |
+| `engine.hpp`            | `Engine::canonical_state(out) const`          | Appends the state text of SPEC §8.3.                                                           |
+| `apps/venue_tools.cpp`  | `venue_tools gen <seed> <count>`              | Writes `<count>` commands of a seeded generator to stdout.                                     |
+| `apps/venue_tools.cpp`  | `venue_tools replay <file>`                   | Replays the file on `MapEngine`. Writes the counts and the two digests.                        |
+
+### 3.3 Data flow
+
+`docs/ARCHITECTURE.md` F5 shows the flow. Replay reads the whole file into one buffer. It does not copy a line: each line is a `std::string_view` into the buffer. For each command, replay appends the event lines to one `std::string`, continues the event digest over it, and then clears it. `clear()` keeps the capacity, so the buffer allocates only while it grows.
+
+### 3.4 Cost
+
+All of it is a cold path: replay and tests. `process()` does not call it.
+
+| Operation                    | Time                                 | Heap                                   |
+| ---------------------------- | ------------------------------------ | -------------------------------------- |
+| `parse_command`              | O(length of the line)                | none                                   |
+| `append_event`               | O(length of the line)                | only when the buffer grows             |
+| `fnv1a64`                    | O(bytes); 0.56 GB/s (measured 2026-12-13, one dependency chain) | none        |
+| `canonical_state`            | O(levels + orders)                   | only when the buffer grows             |
+
+### 3.5 Failure behavior
+
+- A parse error stops the replay. Replay writes the line number, the column and the error code to stderr, and exits with code 2.
+- `parse_command` does not throw and does not allocate. It returns each error as a value.
+- The append functions can throw `std::bad_alloc`. On this cold path, the process then stops.
+
+### 3.6 Properties
+
+The tests check these properties:
+
+1. For each command `c`: `parse_command(format_command(c)) == c`.
+2. For each line that `parse_command` accepts: `format_command(parse_command(line)) == line`. (D3 gives one spelling for each integer, SPEC §8.1.)
+3. The same log gives the same event digest and state digest on each run.
+4. After each command of each golden trace, the oracle and `MapEngine` give the same state text.
+
+### 3.7 Ph5 scope
+
+- Ph5: SPEC §8, the parser, the event and state text, the digests, `venue_tools`, then the public-feed rebuild and the event ledger (§4, later).
+- Ph6: parser errors with more detail, `\r\n`, the fuzz target.
+- Ph10: the snapshot (state text + ID state).
+- Ph5 exit: the same log gives the same digests twice; the ledger is clean on the golden traces.
