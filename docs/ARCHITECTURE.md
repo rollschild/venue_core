@@ -1,0 +1,267 @@
+# `venue_core` architecture diagrams
+
+This file holds only diagrams. `SPEC.md` gives the behavior. `DESIGN.md` gives the contracts, the costs and the reasons.
+
+## Legend
+
+```text
+┌──────┐  built                         ┌┄┄┄┄┄┄┐  not built yet; the phase is in brackets: [Ph5]
+══════►  hot path: one command, one thread ──────►  other data flow
+◆──────  owns                           ○──────  points to (does not own)
+╔══════╗ one thread, no locks, no clock   (B)  measured size, glibc, GCC 16.2, 2026-11-29
+```
+
+## Whiteboard order
+
+| Slot | Draw these |
+|---|---|
+| 5-minute pitch | L0, L1, F1 |
+| 20-minute deep dive | L0, L1, L2.1, L3.1, L3.3, F1, F2, F4 |
+| 45-minute system design | L0 to L3.3 in order, then F1 to F5 |
+
+## L0. Context
+
+The venue in its world. Commands come in on one path. Events go out on two channels.
+
+```text
+  UPSTREAM                         THIS PROJECT                         DOWNSTREAM
+ ┌─────────────────────┐                                              ┌─────────────────────┐
+ │ order gateway (P2)  │──┐                                       ┌──►│ order owners        │
+ │ or a command log    │  │                                       │   │ PRV: acks, fills    │
+ └─────────────────────┘  │  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐   ╔══════════════╗   │   └─────────────────────┘
+                          ├═►┆ journal      ┆══►║ venue_core   ║═══┤
+ ┌─────────────────────┐  │  ┆ [Ph10]       ┆   ║ engine       ║   │   ┌─────────────────────┐
+ │ operator: Uncross   │──┘  └┄┄┄┄┄┄┬┄┄┄┄┄┄┄┘   ╚══════════════╝   └──►│ market data         │
+ │ at the open [Ph8]   │            │                                  │ PUB: book, trades   │
+ └─────────────────────┘            │ same commands                    │ → ITCH feed (P2)    │
+                                    ▼                                  └─────────────────────┘
+                           ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
+                           ┆ standby engine     ┆
+                           ┆ digests compared   ┆
+                           ┆ [Ph10]             ┆
+                           └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+```
+
+## L1. The product
+
+A command goes down the hot path in one thread. Ph5 adds the text paths around the engine.
+
+```text
+ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
+ ┆ apps/venue_tools [Ph5]   gen: write a seeded command log   replay: log ─► digests        ┆
+ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+   text log ──► ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
+                ┆ parser.hpp [Ph5]                         ┆
+                ┆ for_each_line ─► parse_command           ┆
+                └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┬┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+                                     │ VenueCommand (messages.hpp: 5 commands)
+                                     ▼
+ ╔═════════════════════════════════════════════════════════════════════════════════════════╗
+ ║ Engine<BookT, IdMapT>   engine.hpp                                                      ║
+ ║   process() ══► apply(command) ══► place_order<S> / handle_*<S> ══► match_and_rest<S>   ║
+ ║                                                                                         ║
+ ║   ◆ bids_  BookT<Buy>    ◆ asks_  BookT<Sell>    ◆ locator_  IdMapT<Locator>            ║
+ ║   ◆ used_ids_            ◆ phase_                ◆ events_  (reused buffer)             ║
+ ╚═════════════════════════════════════════╤═══════════════════════════════════════════════╝
+                                           │ ProcessResult{disposition, span<events_>}
+                                           ▼
+                ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐     ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
+                ┆ canonical.hpp [Ph5]             ┆────►┆ fnv1a64 [Ph5]          ┆──► digests
+                ┆ append_event, canonical_state   ┆     ┆ event and state digest ┆
+                └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘     └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+```
+
+## L2.1. Engine: one command
+
+The path of one command through the engine. No state changes before the last check passes.
+
+```text
+ process(command) noexcept
+   │ events_.clear()
+   ▼
+ std::visit ─┬─► apply(SubmitLimit) ─┐
+             ├─► apply(Cancel)       │  checks in SPEC §3 order
+             ├─► apply(Reduce)       ├─ first failure ──► emit(PRV reject) ──► return Rejected
+             ├─► apply(Replace)      │
+             └─► apply(Uncross)      │  pass
+                                     ▼
+       Cancel, Reduce, Replace:  locator_.find(id) ─► std::visit(BidLoc | AskLoc) ─► Side S
+                                     │
+           ┌─────────────────┬───────┴─────────┬──────────────────┐
+           ▼                 ▼                 ▼                  ▼
+   place_order<S>     remove_order<S>   handle_reduce<S>   handle_replace<S>
+           │                 ▲                 │                  │ remove_order<S>, then
+           ▼                 └─────────────────┘                  │ match or rest
+   match_and_rest<S> ◄────────────────────────────────────────────┘
+           │ remainder, GTC
+           ▼
+   insert_to_book<S> ──► locator_.emplace
+   each step ──► emit(channel, event) ──► events_.push_back, ++next_venue_sequence_
+   end ──► return ProcessResult{Accepted, span(events_)}
+```
+
+## L2.2. Trading phases
+
+The phase decides if an order can match.
+
+```text
+   start_in_auction = true                           start_in_auction = false
+            │                                                  │
+            ▼                                                  ▼
+ ┌──────────────────────────┐   Uncross{reference}   ┌──────────────────────────┐
+ │ PreOpen                  │ ══════════════════════►│ Continuous               │
+ │ GTC orders rest          │   one clearing price   │ match on arrival         │
+ │ no match; book can cross │   PUB Cross [Ph8]      │ book never crossed       │
+ │ IOC rejected             │                        │ Uncross rejected         │
+ └──────────────────────────┘                        └──────────────────────────┘
+ Today: an Uncross that passes checks #1–#3 calls std::abort(). Ph8 builds the uncross.
+```
+
+## L3.1. Side book: `MapSideBook<S>`
+
+One side of the book. A map node holds a price level. A list node holds an order.
+
+```text
+ MapSideBook<Buy> ◆── std::map<Price, Level, Cmp>     Cmp = better<Buy>: higher price first
+                                                      best_handle() = begin()
+   map node 80 B (96-B chunk)
+ ┌──────────────────────┬─────────┬─────────────────────────────────────┐
+ │ parent, left, right, │ key     │ Level 40 B                          │
+ │ color                │ Price   │ price │ total │ fifo: std::list ────┼──┐
+ └──────────────────────┴─────────┴─────────────────────────────────────┘  │
+                                                                           ▼
+   list node 72 B (80-B chunk)          front = oldest = first to trade
+ ┌──────┬──────┬──────────────────┐   ┌──────┬──────┬──────────────────┐
+ │ prev │ next │ RestingOrder 56 B│◄─►│ prev │ next │ RestingOrder     │◄─► ...
+ └──────┴──────┴──────────────────┘   └──────┴──────┴──────────────────┘
+ One level = 1 map node + N list nodes. Each node is a separate heap block.
+```
+
+## L3.2. `RestingOrder` bytes
+
+The 56 bytes of one resting order. The canonical text reads the fields, never the bytes.
+
+```text
+ offset 0       8  9             16      24      32      40      48      56
+        ├───────┼──┼─────────────┼───────┼───────┼───────┼───────┼───────┤
+        │ id    │sd│ padding 7 B │ price │ total │filled │leaves │ prio  │
+        └───────┴──┴─────────────┴───────┴───────┴───────┴───────┴───────┘
+  sd = side (1 B). Padding: unspecified content; never hashed, compared or written.
+```
+
+## L3.3. Order locator
+
+The locator finds a live order by ID in O(1) average. It points into the books. It owns nothing in them.
+
+```text
+ locator_ = StdIdMap<Locator> ◆── std::unordered_map<OrderId, Locator, OrderIdHash>
+
+  buckets        hash node (heap)
+ ┌───┐        ┌──────┬─────────┬──────────────────────────────────────┐
+ │ ● ├───────►│ next │ OrderId │ Locator 24 B = variant<BidLoc,AskLoc>│
+ ├───┤        └──────┴─────────┤ level_handle ○──┐  fifo_it ○──┐      │
+ │ ∅ │                         └─────────────────┼─────────────┼──────┘
+ ├───┤                                           ▼             ▼
+ │ ● ├──► ...                        map node (Level)    list node (RestingOrder)
+ └───┘
+ reserve(expected_live_orders) at startup. rehashes() stays 0 after startup.
+```
+
+## F1. `SubmitLimit` that trades, then rests
+
+A buy takes one ask, then rests its remainder. The events come out in this order.
+
+```text
+ caller        Engine            asks_ (makers)       bids_         locator_       events_
+   │ Buy 10@101  │                    │                 │               │              │
+   │────────────►│ checks #1–#5 pass, accept_id         │               │              │
+   │             │─ PRV OrderAccepted ─────────────────────────────────────────────────►│
+   │             │ best_handle(): ask 4@100            │               │              │
+   │             │───────────────────►│ crosses: fill 4 at 100          │              │
+   │             │─ PRV OrderExecuted (maker), PRV OrderExecuted (taker) ──────────────►│
+   │             │─ PUB OrderExecuted (maker), PUB Trade      (one match_id) ──────────►│
+   │             │ maker leaves 0: pop the order ────────────────────────► erase        │
+   │             │ level empty: erase_level ─►│           │               │              │
+   │             │ no more asks; leaves 6, GTC: insert_to_book ─►│ rest 6@101            │
+   │             │                    │                 │       ───────► emplace       │
+   │             │─ PUB AddOrder 6@101 ────────────────────────────────────────────────►│
+   │◄────────────│ ProcessResult{Accepted, span(events_)}                                │
+```
+
+## F2. `Replace`: two outcomes
+
+The old order leaves the book first. Then the new order trades or rests.
+
+```text
+ Replace{old_id, new_id, price, new_total, tif}
+   │ checks #1–#7 pass (old order live, new total > filled, ...)
+   ▼
+ remove_order<S>(old) ──► PRV OrderReplaced
+   │
+   ├─ Continuous, and (the new price crosses the best maker, or tif = IOC)
+   │      PUB OrderDeleted(old_id) ──► match_and_rest<S>(new order)   as F1, from the fills
+   │
+   └─ else (PreOpen, or GTC that does not cross)
+          PUB OrderReplaced(old_id ─► new_id) ──► insert_to_book<S>   new priority, back of queue
+ The new order keeps the side and the filled quantity. The old ID is terminal.
+```
+
+## F3. Failure and recovery
+
+What happens when a check fails, and when an allocation fails.
+
+```text
+ command ──► all checks (no state change) ──fail──► PRV reject; state unchanged; Rejected
+                   │ pass
+                   ▼
+             change state + emit ──bad_alloc──► noexcept ──► std::terminate ──► abort
+                   │                               state partly changed; nobody reads events_
+                   ▼                                                      │
+             return span(events_)                                         ▼
+                                          ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
+                                          ┆ restart ─► replay the journal ─► same state   ┆
+                                          ┆ [Ph10]                                        ┆
+                                          └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+```
+
+## F4. Verification architecture
+
+How the tests prove the engine correct. The oracle and the engine share only the types, the messages and the spec.
+
+```text
+                             ┌───────────────┐
+                             │ docs/SPEC.md  │
+                             └───────┬───────┘
+            ┌────────────────────────┼─────────────────────────┐
+            ▼                        ▼                         ▼
+ ┌─────────────────────┐  ┌─────────────────────┐  ┌─────────────────────────┐
+ │ testing::Oracle     │  │ MapEngine (product) │  │ golden traces           │
+ │ flat vector, scan   │  │ + audit()           │  │ docs/golden_traces.md   │
+ └──────────┬──────────┘  └──────────┬──────────┘  └────────────┬────────────┘
+            │ events                 │ events                   │ expected events
+            ▼                        ▼                          ▼
+ ┌────────────────────────────────────────────────────────────────────────────┐
+ │ test_golden.cpp: each trace × {Oracle, MapEngine} × {reserve 2^16, 0}      │
+ │ check_audit() after each command                                           │
+ └────────────────────────────────────────────────────────────────────────────┘
+ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐ ┌┄┄┄┄┄┄┄┄┄┄┐
+ ┆ event ledger    ┆ ┆ PublicFeedBook ┆ ┆ digests         ┆ ┆ differential    ┆ ┆ fuzz     ┆
+ ┆ event contract  ┆ ┆ PUB events ─►  ┆ ┆ same log twice, ┆ ┆ random logs:    ┆ ┆ parser,  ┆
+ ┆ on each stream  ┆ ┆ L2 book        ┆ ┆ same digests    ┆ ┆ oracle = engine ┆ ┆ engines  ┆
+ ┆ [Ph5]           ┆ ┆ [Ph5]          ┆ ┆ [Ph5]           ┆ ┆ [Ph7]           ┆ ┆ [Ph6]    ┆
+ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┘
+```
+
+## F5. Replay and digests [Ph5]
+
+One log gives two digests. The same log must give the same digests on each run and on each engine.
+
+```text
+ venue_tools replay <file>
+   file ─► for_each_line ─► parse_command ─► process ─► append_event ─► fnv1a64 ─► event digest
+           (memchr)         expected<VenueCommand,      (fields as      (running
+                                     ParseError>         text)           hash)
+                                                │ after the last command
+                                                └─► canonical_state ─► fnv1a64 ─► state digest
+ Run it twice. Equal digests = deterministic engine (Ph5 exit).
+```
