@@ -5,10 +5,10 @@ This file holds only diagrams. `SPEC.md` gives the behavior. `DESIGN.md` gives t
 ## Legend
 
 ```text
-┌──────┐  built                              ┌┄┄┄┄┄┄┐  not built yet; its phase: [Ph5]
-══════→  hot path: one command, one thread   ──────→  other data flow
-◆──────  owns                                ○──────  points to (does not own)
-╔══════╗ one thread, no locks, no clock      56 B     a measured size (GCC 16.2, glibc, 2026-11-29)
+┌──────┐  built                                ┌┄┄┄┄┄┄┐  not built yet; the phase is in brackets: [Ph5]
+══════→  hot path: one command, one thread     ──────→  other data flow
+◆──────  owns                                  ○──────  points to (does not own)
+╔══════╗ one thread, no locks, no clock        56 B     a measured size (GCC 16.2, glibc, 2026-11-29)
 ```
 
 ## Whiteboard order
@@ -85,7 +85,9 @@ The path of one command through the engine. No state changes before the last che
              ├─→ apply(Replace)      │
              └─→ apply(Uncross)      │  pass
                                      ↓
-       Cancel, Reduce, Replace:  locator_.find(id) ─→ std::visit(BidLoc | AskLoc) ─→ Side S
+       ┌────────────────────────────────────────────────────────────────────────────────────────────────┐
+       │ Cancel, Reduce, Replace:  locator_.find(id) ─→ std::visit(BidLoc | AskLoc) ─→ constexpr Side S │
+       └─────────────────────────────┬──────────────────────────────────────────────────────────────────┘
                                      │
            ┌─────────────────┬───────┴─────────┬──────────────────┐
            ↓                 ↓                 ↓                  ↓
@@ -204,25 +206,25 @@ The three texts of SPEC §8. Each value has one spelling, so equal states give e
 A buy takes one ask, then rests its remainder. The events come out in this order.
 
 ```text
-caller     Engine      asks_      bids_    locator_    events_
-   │          │          │          │          │          │
-   ├─────────→│          │          │          │          │  SubmitLimit Buy 10 @ 101 GTC
-   │          ●          │          │          │          │  checks #1–#5 pass; accept_id
-   │          ├──────────────────────────────────────────→│  PRV OrderAccepted
-   │          ├─────────→│          │          │          │  best_handle(): ask 4 @ 100
-   │          ●          │          │          │          │  crosses: fill 4 at 100
-   │          ├──────────────────────────────────────────→│  PRV OrderExecuted maker ┐
-   │          ├──────────────────────────────────────────→│  PRV OrderExecuted taker │ fill group:
-   │          ├──────────────────────────────────────────→│  PUB OrderExecuted maker │ one match_id
-   │          ├──────────────────────────────────────────→│  PUB Trade               ┘
-   │          ├─────────→│          │          │          │  pop maker; erase empty level
-   │          ├───────────────────────────────→│          │  erase(maker)
-   │          ●          │          │          │          │  no more asks; leaves 6, GTC
-   │          ├────────────────────→│          │          │  insert_to_book 6 @ 101
-   │          ├───────────────────────────────→│          │  emplace(taker)
-   │          ├──────────────────────────────────────────→│  PUB AddOrder 6 @ 101
-   │←─────────┤          │          │          │          │  ProcessResult{Accepted, span}
-   │          │          │          │          │          │
+ caller        Engine         asks_         bids_       locator_       events_
+    │             │             │             │             │             │
+    ├────────────→│             │             │             │             │   SubmitLimit: buy 10 @ 101, GTC
+    │             ●             │             │             │             │   checks #1–#5 pass; accept_id(id)
+    │             ├──────────────────────────────────────────────────────→│   PRV OrderAccepted
+    │             ├────────────→│             │             │             │   best_handle(): the best ask, 4 @ 100
+    │             ●             │             │             │             │   crosses<Buy>(101, 100): fill 4 at the maker price, 100
+    │             ├──────────────────────────────────────────────────────→│   PRV OrderExecuted (maker)   ┐
+    │             ├──────────────────────────────────────────────────────→│   PRV OrderExecuted (taker)   │  one fill group:
+    │             ├──────────────────────────────────────────────────────→│   PUB OrderExecuted (maker)   │  four events, one match_id
+    │             ├──────────────────────────────────────────────────────→│   PUB Trade                   ┘
+    │             ├────────────→│             │             │             │   maker leaves 0: pop it from the FIFO; the level is empty: erase_level
+    │             ├────────────────────────────────────────→│             │   erase(maker)
+    │             ●             │             │             │             │   no more asks; taker leaves 6, GTC: rest the remainder
+    │             ├──────────────────────────→│             │             │   insert_to_book: 6 @ 101, at the back of the FIFO
+    │             ├────────────────────────────────────────→│             │   emplace(taker id, BidLoc)
+    │             ├──────────────────────────────────────────────────────→│   PUB AddOrder 6 @ 101
+    │←────────────┤             │             │             │             │   return ProcessResult{Accepted, span(events_)}
+    │             │             │             │             │             │
 ```
 
 ## F2. `Replace`: two outcomes
@@ -256,10 +258,10 @@ What happens when a check fails, and when an allocation fails.
                    ↓                                         state partly changed │
              return span(events_)                            nobody reads events_ │
                                                                                   ↓
-                                                   ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
-                                                   ┆ restart ─→ replay the journal ─→ same state  ┆
-                                                   ┆ [Ph10]                                       ┆
-                                                   └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+                                                           ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
+                                                           ┆ restart ─→ replay the journal ─→ same state ┆
+                                                           ┆ [Ph10]                                      ┆
+                                                           └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
 ```
 
 ## F4. Verification architecture
