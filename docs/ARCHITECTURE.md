@@ -5,10 +5,10 @@ This file holds only diagrams. `SPEC.md` gives the behavior. `DESIGN.md` gives t
 ## Legend
 
 ```text
-┌──────┐  built                         ┌┄┄┄┄┄┄┐  not built yet; the phase is in brackets: [Ph5]
-══════►  hot path: one command, one thread ──────►  other data flow
-◆──────  owns                           ○──────  points to (does not own)
-╔══════╗ one thread, no locks, no clock   (B)  measured size, glibc, GCC 16.2, 2026-11-29
+┌──────┐  built                              ┌┄┄┄┄┄┄┐  not built yet; its phase: [Ph5]
+══════→  hot path: one command, one thread   ──────→  other data flow
+◆──────  owns                                ○──────  points to (does not own)
+╔══════╗ one thread, no locks, no clock      56 B     a measured size (GCC 16.2, glibc, 2026-11-29)
 ```
 
 ## Whiteboard order
@@ -26,15 +26,15 @@ The venue in its world. Commands come in on one path. Events go out on two chann
 ```text
   UPSTREAM                         THIS PROJECT                         DOWNSTREAM
  ┌─────────────────────┐                                              ┌─────────────────────┐
- │ order gateway (P2)  │──┐                                       ┌──►│ order owners        │
+ │ order gateway (P2)  │──┐                                       ┌──→│ order owners        │
  │ or a command log    │  │                                       │   │ PRV: acks, fills    │
  └─────────────────────┘  │  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐   ╔══════════════╗   │   └─────────────────────┘
-                          ├═►┆ journal      ┆══►║ venue_core   ║═══┤
+                          ├═→┆ journal      ┆══→║ venue_core   ║═══┤
  ┌─────────────────────┐  │  ┆ [Ph10]       ┆   ║ engine       ║   │   ┌─────────────────────┐
- │ operator: Uncross   │──┘  └┄┄┄┄┄┄┬┄┄┄┄┄┄┄┘   ╚══════════════╝   └──►│ market data         │
+ │ operator: Uncross   │──┘  └┄┄┄┄┄┄┬┄┄┄┄┄┄┄┘   ╚══════════════╝   └──→│ market data         │
  │ at the open [Ph8]   │            │                                  │ PUB: book, trades   │
  └─────────────────────┘            │ same commands                    │ → ITCH feed (P2)    │
-                                    ▼                                  └─────────────────────┘
+                                    ↓                                  └─────────────────────┘
                            ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
                            ┆ standby engine     ┆
                            ┆ digests compared   ┆
@@ -48,25 +48,25 @@ A command goes down the hot path in one thread. Ph5 adds the text paths around t
 
 ```text
  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
- ┆ apps/venue_tools [Ph5]   gen: write a seeded command log   replay: log ─► digests        ┆
+ ┆ apps/venue_tools [Ph5]   gen: write a seeded command log   replay: log ─→ digests        ┆
  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
-   text log ──► ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
+   text log ──→ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
                 ┆ parser.hpp [Ph5]                         ┆
-                ┆ for_each_line ─► parse_command           ┆
+                ┆ for_each_line ─→ parse_command           ┆
                 └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┬┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
                                      │ VenueCommand (messages.hpp: 5 commands)
-                                     ▼
+                                     ↓
  ╔═════════════════════════════════════════════════════════════════════════════════════════╗
  ║ Engine<BookT, IdMapT>   engine.hpp                                                      ║
- ║   process() ══► apply(command) ══► place_order<S> / handle_*<S> ══► match_and_rest<S>   ║
+ ║   process() ══→ apply(command) ══→ place_order<S> / handle_*<S> ══→ match_and_rest<S>   ║
  ║                                                                                         ║
  ║   ◆ bids_  BookT<Buy>    ◆ asks_  BookT<Sell>    ◆ locator_  IdMapT<Locator>            ║
  ║   ◆ used_ids_            ◆ phase_                ◆ events_  (reused buffer)             ║
  ╚═════════════════════════════════════════╤═══════════════════════════════════════════════╝
                                            │ ProcessResult{disposition, span<events_>}
-                                           ▼
+                                           ↓
                 ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐     ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
-                ┆ canonical.hpp [Ph5]             ┆────►┆ fnv1a64 [Ph5]          ┆──► digests
+                ┆ canonical.hpp [Ph5]             ┆────→┆ fnv1a64 [Ph5]          ┆──→ digests
                 ┆ append_event, canonical_state   ┆     ┆ event and state digest ┆
                 └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘     └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
 ```
@@ -78,26 +78,26 @@ The path of one command through the engine. No state changes before the last che
 ```text
  process(command) noexcept
    │ events_.clear()
-   ▼
- std::visit ─┬─► apply(SubmitLimit) ─┐
-             ├─► apply(Cancel)       │  checks in SPEC §3 order
-             ├─► apply(Reduce)       ├─ first failure ──► emit(PRV reject) ──► return Rejected
-             ├─► apply(Replace)      │
-             └─► apply(Uncross)      │  pass
-                                     ▼
-       Cancel, Reduce, Replace:  locator_.find(id) ─► std::visit(BidLoc | AskLoc) ─► Side S
+   ↓
+ std::visit ─┬─→ apply(SubmitLimit) ─┐
+             ├─→ apply(Cancel)       │  checks in SPEC §3 order
+             ├─→ apply(Reduce)       ├─ first failure ──→ emit(PRV reject) ──→ return Rejected
+             ├─→ apply(Replace)      │
+             └─→ apply(Uncross)      │  pass
+                                     ↓
+       Cancel, Reduce, Replace:  locator_.find(id) ─→ std::visit(BidLoc | AskLoc) ─→ Side S
                                      │
            ┌─────────────────┬───────┴─────────┬──────────────────┐
-           ▼                 ▼                 ▼                  ▼
+           ↓                 ↓                 ↓                  ↓
    place_order<S>     remove_order<S>   handle_reduce<S>   handle_replace<S>
-           │                 ▲                 │                  │ remove_order<S>, then
-           ▼                 └─────────────────┘                  │ match or rest
-   match_and_rest<S> ◄────────────────────────────────────────────┘
+           │                 ↑                 │                  │ remove_order<S>, then
+           ↓                 └─────────────────┘                  │ match or rest
+   match_and_rest<S> ←────────────────────────────────────────────┘
            │ remainder, GTC
-           ▼
-   insert_to_book<S> ──► locator_.emplace
-   each step ──► emit(channel, event) ──► events_.push_back, ++next_venue_sequence_
-   end ──► return ProcessResult{Accepted, span(events_)}
+           ↓
+   insert_to_book<S> ──→ locator_.emplace
+   each step ──→ emit(channel, event) ──→ events_.push_back, ++next_venue_sequence_
+   end ──→ return ProcessResult{Accepted, span(events_)}
 ```
 
 ## L2.2. Trading phases
@@ -107,9 +107,9 @@ The phase decides if an order can match.
 ```text
    start_in_auction = true                           start_in_auction = false
             │                                                  │
-            ▼                                                  ▼
+            ↓                                                  ↓
  ┌──────────────────────────┐   Uncross{reference}   ┌──────────────────────────┐
- │ PreOpen                  │ ══════════════════════►│ Continuous               │
+ │ PreOpen                  │ ══════════════════════→│ Continuous               │
  │ GTC orders rest          │   one clearing price   │ match on arrival         │
  │ no match; book can cross │   PUB Cross [Ph8]      │ book never crossed       │
  │ IOC rejected             │                        │ Uncross rejected         │
@@ -126,13 +126,13 @@ One side of the book. A map node holds a price level. A list node holds an order
                                                       best_handle() = begin()
    map node 80 B (96-B chunk)
  ┌──────────────────────┬─────────┬─────────────────────────────────────┐
- │ parent, left, right, │ key     │ Level 40 B                          │
- │ color                │ Price   │ price │ total │ fifo: std::list ────┼──┐
+ │ parent, left, right, │ key     │ Level 40 B: price, total,           │
+ │ color                │ Price   │ fifo (std::list) ───────────────────┼──┐
  └──────────────────────┴─────────┴─────────────────────────────────────┘  │
-                                                                           ▼
+                                                                           ↓
    list node 72 B (80-B chunk)          front = oldest = first to trade
  ┌──────┬──────┬──────────────────┐   ┌──────┬──────┬──────────────────┐
- │ prev │ next │ RestingOrder 56 B│◄─►│ prev │ next │ RestingOrder     │◄─► ...
+ │ prev │ next │ RestingOrder 56 B│←─→│ prev │ next │ RestingOrder     │←─→ ...
  └──────┴──────┴──────────────────┘   └──────┴──────┴──────────────────┘
  One level = 1 map node + N list nodes. Each node is a separate heap block.
 ```
@@ -158,11 +158,11 @@ The locator finds a live order by ID in O(1) average. It points into the books. 
 
   buckets        hash node (heap)
  ┌───┐        ┌──────┬─────────┬──────────────────────────────────────┐
- │ ● ├───────►│ next │ OrderId │ Locator 24 B = variant<BidLoc,AskLoc>│
+ │ ● ├───────→│ next │ OrderId │ Locator 24 B = variant<BidLoc,AskLoc>│
  ├───┤        └──────┴─────────┤ level_handle ○──┐  fifo_it ○──┐      │
  │ ∅ │                         └─────────────────┼─────────────┼──────┘
- ├───┤                                           ▼             ▼
- │ ● ├──► ...                        map node (Level)    list node (RestingOrder)
+ ├───┤                                           ↓             ↓
+ │ ● ├──→ ...                        map node (Level)    list node (RestingOrder)
  └───┘
  reserve(expected_live_orders) at startup. rehashes() stays 0 after startup.
 ```
@@ -172,16 +172,16 @@ The locator finds a live order by ID in O(1) average. It points into the books. 
 The three texts of SPEC §8. Each value has one spelling, so equal states give equal bytes.
 
 ```text
-   Command line (SPEC §8.1): parse_command ─► VenueCommand ─► format_command ─► the same line
+   Command line (SPEC §8.1): parse_command ─→ VenueCommand ─→ format_command ─→ the same line
 
      N,7,42,B,10100,25,GTC
-     │ │ │  │ │     │  └───► tif        GTC | IOC
-     │ │ │  │ │     └──────► qty        u64
-     │ │ │  │ └────────────► price      i64, signed
-     │ │ │  └──────────────► side       B | S
-     │ │ └─────────────────► order_id   u64
-     │ └───────────────────► cmd_seq    u64
-     └─────────────────────► type       N C D R U
+     │ │ │  │ │     │  └───→ tif        GTC | IOC
+     │ │ │  │ │     └──────→ qty        u64
+     │ │ │  │ └────────────→ price      i64, signed
+     │ │ │  └──────────────→ side       B | S
+     │ │ └─────────────────→ order_id   u64
+     │ └───────────────────→ cmd_seq    u64
+     └─────────────────────→ type       N C D R U
 
    Event line (SPEC §8.2):  #12 PUB TRADE match=3 px=10100 qty=25 aggr=B
                             ─┬─ ─┬─ ──┬── ──────────────┬───────────────
@@ -191,11 +191,11 @@ The three texts of SPEC §8. Each value has one spelling, so equal states give e
                              └ venue sequence
 
    State text (SPEC §8.3):  venue_core.state v1
-                            seq cmd=7 prio=12 event=40 match=3 phase=C   ◄ hidden counters
-                            L B 10100 25 2                               ◄ bids, best first
-                            O 42 20 0 20 9                               ◄ its orders, FIFO order
+                            seq cmd=7 prio=12 event=40 match=3 phase=C   ← hidden counters
+                            L B 10100 25 2                               ← bids, best first
+                            O 42 20 0 20 9                               ← its orders, FIFO order
                             O 43 5 0 5 11
-                            L A 10101 10 1                               ◄ asks, best first
+                            L A 10101 10 1                               ← asks, best first
                             O 44 10 0 10 10
 ```
 
@@ -204,20 +204,25 @@ The three texts of SPEC §8. Each value has one spelling, so equal states give e
 A buy takes one ask, then rests its remainder. The events come out in this order.
 
 ```text
- caller        Engine            asks_ (makers)       bids_         locator_       events_
-   │ Buy 10@101  │                    │                 │               │              │
-   │────────────►│ checks #1–#5 pass, accept_id         │               │              │
-   │             │─ PRV OrderAccepted ─────────────────────────────────────────────────►│
-   │             │ best_handle(): ask 4@100            │               │              │
-   │             │───────────────────►│ crosses: fill 4 at 100          │              │
-   │             │─ PRV OrderExecuted (maker), PRV OrderExecuted (taker) ──────────────►│
-   │             │─ PUB OrderExecuted (maker), PUB Trade      (one match_id) ──────────►│
-   │             │ maker leaves 0: pop the order ────────────────────────► erase        │
-   │             │ level empty: erase_level ─►│           │               │              │
-   │             │ no more asks; leaves 6, GTC: insert_to_book ─►│ rest 6@101            │
-   │             │                    │                 │       ───────► emplace       │
-   │             │─ PUB AddOrder 6@101 ────────────────────────────────────────────────►│
-   │◄────────────│ ProcessResult{Accepted, span(events_)}                                │
+caller     Engine      asks_      bids_    locator_    events_
+   │          │          │          │          │          │
+   ├─────────→│          │          │          │          │  SubmitLimit Buy 10 @ 101 GTC
+   │          ●          │          │          │          │  checks #1–#5 pass; accept_id
+   │          ├──────────────────────────────────────────→│  PRV OrderAccepted
+   │          ├─────────→│          │          │          │  best_handle(): ask 4 @ 100
+   │          ●          │          │          │          │  crosses: fill 4 at 100
+   │          ├──────────────────────────────────────────→│  PRV OrderExecuted maker ┐
+   │          ├──────────────────────────────────────────→│  PRV OrderExecuted taker │ fill group:
+   │          ├──────────────────────────────────────────→│  PUB OrderExecuted maker │ one match_id
+   │          ├──────────────────────────────────────────→│  PUB Trade               ┘
+   │          ├─────────→│          │          │          │  pop maker; erase empty level
+   │          ├───────────────────────────────→│          │  erase(maker)
+   │          ●          │          │          │          │  no more asks; leaves 6, GTC
+   │          ├────────────────────→│          │          │  insert_to_book 6 @ 101
+   │          ├───────────────────────────────→│          │  emplace(taker)
+   │          ├──────────────────────────────────────────→│  PUB AddOrder 6 @ 101
+   │←─────────┤          │          │          │          │  ProcessResult{Accepted, span}
+   │          │          │          │          │          │
 ```
 
 ## F2. `Replace`: two outcomes
@@ -227,14 +232,14 @@ The old order leaves the book first. Then the new order trades or rests.
 ```text
  Replace{old_id, new_id, price, new_total, tif}
    │ checks #1–#7 pass (old order live, new total > filled, ...)
-   ▼
- remove_order<S>(old) ──► PRV OrderReplaced
+   ↓
+ remove_order<S>(old) ──→ PRV OrderReplaced
    │
    ├─ Continuous, and (the new price crosses the best maker, or tif = IOC)
-   │      PUB OrderDeleted(old_id) ──► match_and_rest<S>(new order)   as F1, from the fills
+   │      PUB OrderDeleted(old_id) ──→ match_and_rest<S>(new order)   as F1, from the fills
    │
    └─ else (PreOpen, or GTC that does not cross)
-          PUB OrderReplaced(old_id ─► new_id) ──► insert_to_book<S>   new priority, back of queue
+          PUB OrderReplaced(old_id ─→ new_id) ──→ insert_to_book<S>   new priority, back of queue
  The new order keeps the side and the filled quantity. The old ID is terminal.
 ```
 
@@ -243,17 +248,18 @@ The old order leaves the book first. Then the new order trades or rests.
 What happens when a check fails, and when an allocation fails.
 
 ```text
- command ──► all checks (no state change) ──fail──► PRV reject; state unchanged; Rejected
+ command ──→ all checks (no state change) ──fail──→ PRV reject; state unchanged; Rejected
                    │ pass
-                   ▼
-             change state + emit ──bad_alloc──► noexcept ──► std::terminate ──► abort
-                   │                               state partly changed; nobody reads events_
-                   ▼                                                      │
-             return span(events_)                                         ▼
-                                          ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
-                                          ┆ restart ─► replay the journal ─► same state   ┆
-                                          ┆ [Ph10]                                        ┆
-                                          └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+                   ↓
+             change state + emit ──bad_alloc──→ noexcept ──→ std::terminate ──→ abort
+                   │ ok                                                           │
+                   ↓                                         state partly changed │
+             return span(events_)                            nobody reads events_ │
+                                                                                  ↓
+                                                   ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
+                                                   ┆ restart ─→ replay the journal ─→ same state  ┆
+                                                   ┆ [Ph10]                                       ┆
+                                                   └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
 ```
 
 ## F4. Verification architecture
@@ -265,20 +271,20 @@ How the tests prove the engine correct. The oracle and the engine share only the
                              │ docs/SPEC.md  │
                              └───────┬───────┘
             ┌────────────────────────┼─────────────────────────┐
-            ▼                        ▼                         ▼
+            ↓                        ↓                         ↓
  ┌─────────────────────┐  ┌─────────────────────┐  ┌─────────────────────────┐
  │ testing::Oracle     │  │ MapEngine (product) │  │ golden traces           │
  │ flat vector, scan   │  │ + audit()           │  │ docs/golden_traces.md   │
  └──────────┬──────────┘  └──────────┬──────────┘  └────────────┬────────────┘
             │ events                 │ events                   │ expected events
-            ▼                        ▼                          ▼
+            ↓                        ↓                          ↓
  ┌────────────────────────────────────────────────────────────────────────────┐
  │ test_golden.cpp: each trace × {Oracle, MapEngine} × {reserve 2^16, 0}      │
  │ check_audit() after each command                                           │
  └────────────────────────────────────────────────────────────────────────────┘
  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐ ┌┄┄┄┄┄┄┄┄┄┄┐
  ┆ event ledger    ┆ ┆ PublicFeedBook ┆ ┆ digests         ┆ ┆ differential    ┆ ┆ fuzz     ┆
- ┆ event contract  ┆ ┆ PUB events ─►  ┆ ┆ same log twice, ┆ ┆ random logs:    ┆ ┆ parser,  ┆
+ ┆ event contract  ┆ ┆ PUB events ─→  ┆ ┆ same log twice, ┆ ┆ random logs:    ┆ ┆ parser,  ┆
  ┆ on each stream  ┆ ┆ L2 book        ┆ ┆ same digests    ┆ ┆ oracle = engine ┆ ┆ engines  ┆
  ┆ [Ph5]           ┆ ┆ [Ph5]          ┆ ┆ [Ph5]           ┆ ┆ [Ph7]           ┆ ┆ [Ph6]    ┆
  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┘
@@ -290,10 +296,14 @@ One log gives two digests. The same log must give the same digests on each run a
 
 ```text
  venue_tools replay <file>
-   file ─► for_each_line ─► parse_command ─► process ─► append_event ─► fnv1a64 ─► event digest
-           (memchr)         expected<VenueCommand,      (fields as      (running
-                                     ParseError>         text)           hash)
+   file ─→ for_each_line ─→ parse_command ─→ process ─→ append_event ─→ fnv1a64 ─→ event digest
+                                                │
                                                 │ after the last command
-                                                └─► canonical_state ─► fnv1a64 ─► state digest
+                                                └─→ canonical_state ─→ fnv1a64 ─→ state digest
+
+   for_each_line   splits the buffer with memchr; each line is a string_view
+   parse_command   returns expected<VenueCommand, ParseError>
+   append_event    writes the fields as text
+   fnv1a64         continues one running hash over the text
  Run it twice. Equal digests = deterministic engine (Ph5 exit).
 ```
