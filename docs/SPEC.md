@@ -220,22 +220,23 @@ Each line holds one command. One comma separates two fields. There are no spaces
 
 - Integers are decimal. A price is a signed 64-bit integer. Each other integer is an unsigned 64-bit integer.
 - Integer spelling (D3): only the shortest decimal spelling is valid. `0` is valid. A leading zero (`007`, `00`), `-0` and `+` give `bad_integer`.
+- Error order (D4): spelling comes before value. If a field is not a valid spelling, the error is `bad_integer`, also when the value is too large. Thus `99999999999999999999x` gives `bad_integer`.
 - The side is `B` or `S`. The time in force is `GTC` or `IOC`. Only capital letters are valid.
 - The parser checks only the syntax. The engine checks the meaning (§3). Thus `N,1,5,B,0,0,GTC` parses, and the engine rejects it with `invalid_price`.
 - A line ends at `\n`. The last line of a file can have no `\n`. Ph6 adds `\r\n`.
 
 A line that is not valid gives one error: the first error from left to right. The column is a byte offset from the start of the line.
 
-| Error                  | Condition                                              | Column                          |
-| ---------------------- | ------------------------------------------------------ | ------------------------------- |
-| `empty_line`           | The line has no characters.                            | 0                               |
-| `unknown_type`         | The first field is not `N`, `C`, `D`, `R` or `U`.      | 0                               |
-| `missing_field`        | The line ends before a field that is necessary.        | The length of the line          |
-| `bad_integer`          | An integer field is empty, or it is not decimal.       | The start of the field          |
-| `integer_out_of_range` | The value does not fit in the type of the field.       | The start of the field          |
-| `bad_side`             | The side field is not `B` or `S`.                      | The start of the field          |
-| `bad_tif`              | The time-in-force field is not `GTC` or `IOC`.         | The start of the field          |
-| `trailing_characters`  | There are characters after the last field.             | The first character after it    |
+| Error                  | Condition                                               | Column                       |
+| ---------------------- | ------------------------------------------------------- | ---------------------------- |
+| `empty_line`           | The line has no characters.                             | 0                            |
+| `unknown_type`         | The first field is not `N`, `C`, `D`, `R` or `U`.       | 0                            |
+| `missing_field`        | The line ends before a field that is necessary.         | The length of the line       |
+| `bad_integer`          | An integer field is empty, or it is not decimal.        | The start of the field       |
+| `integer_out_of_range` | The spelling is valid. The value does not fit the type. | The start of the field       |
+| `bad_side`             | The side field is not `B` or `S`.                       | The start of the field       |
+| `bad_tif`              | The time-in-force field is not `GTC` or `IOC`.          | The start of the field       |
+| `trailing_characters`  | There are characters after the last field.              | The first character after it |
 
 ### 8.2 Event lines
 

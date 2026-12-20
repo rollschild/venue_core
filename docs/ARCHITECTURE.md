@@ -16,8 +16,8 @@ This file holds only diagrams. `SPEC.md` gives the behavior. `DESIGN.md` gives t
 | Slot | Draw these |
 |---|---|
 | 5-minute pitch | L0, L1, F1 |
-| 20-minute deep dive | L0, L1, L2.1, L3.1, L3.3, F1, F2, F4 |
-| 45-minute system design | L0 to L3.4 in order, then F1 to F5 |
+| 20-minute deep dive | L0, L1, L1.1, L2.1, L3.1, L3.3, F1, F2, F4 |
+| 45-minute system design | L0 to L3.5 in order, then F1 to F5 (F4.1 with F4) |
 
 ## L0. Context
 
@@ -69,6 +69,37 @@ A command goes down the hot path in one thread. Ph5 adds the text paths around t
                 ┆ canonical.hpp [Ph5]             ┆────→┆ fnv1a64 [Ph5]          ┆──→ digests
                 ┆ append_event, canonical_state   ┆     ┆ event and state digest ┆
                 └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘     └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+```
+
+## L1.1. Where commands come from
+
+Each source and its path into the engine. Only tools, tests and recovery use text. The engine takes a `VenueCommand`, never text.
+
+```text
+ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
+ ┆ command log file [Ph5]           ┆──── venue_tools replay reads it ──────────┐
+ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘                                           │
+ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐                                           │
+ ┆ parser tests [Ph5]               ┆──── text lines in the test ───────────────┤
+ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘                                           │
+ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐                                           │
+ ┆ libFuzzer [Ph6]                  ┆──── random bytes as a line ───────────────┤
+ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘                                           │
+ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐                                           │
+ ┆ journal recovery [Ph10]          ┆──── record: length, CRC-32C, line ────────┤
+ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘                                           ↓
+                                                             ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
+                                                             ┆ for_each_line → parse_command [Ph5] ┆
+                                                             └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┬┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+                                                                                │ VenueCommand
+                                                                                ↓
+ ┌──────────────────────────────────┐                                 ╔══════════════════════╗
+ │ golden tests (C++ helpers)       │──── VenueCommand built in C++ ─→║ Engine::process()    ║
+ └──────────────────────────────────┘                                 ║ takes a VenueCommand ║
+ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐                                 ║ never text           ║
+ ┆ order gateway (P2 project)       ┆════ OUCH over TCP, binary decode ═→║                      ║
+ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘                                 ╚══════════════════════╝
+                                     the hot path: binary in, no text, no parse
 ```
 
 ## L2.1. Engine: one command
@@ -201,6 +232,49 @@ The three texts of SPEC §8. Each value has one spelling, so equal states give e
                             O 44 10 0 10 10
 ```
 
+## L3.5. Command line parser: `LineReader`
+
+`parse_command` reads one line from left to right. The first error sticks, so each `read_*` function is one braced initializer with no error checks.
+
+```text
+ ┌──────────────────────────────────────────────────────────────────────────────┐
+ │ parse_command(line) noexcept                                                 │
+ │   1  line.empty()            ─→ empty_line@0                                 │
+ │   2  switch (r.type())       ─→ read_submit | read_cancel | read_reduce      │
+ │                                 read_replace | read_uncross                  │
+ │   3  r.finish()              ─→ trailing_characters if a field is pending    │
+ │   4  r.error() ? unexpected(*error) : command                                │
+ └───────────────────────────────────────┬──────────────────────────────────────┘
+                                         │ read_*: one braced initializer, so the reads run left to right
+                                         ↓
+ ┌──────────────────────────────────────────────────────────────────────────────┐
+ │ LineReader (one line, no allocation)                                         │
+ │                                                                              │
+ │   type()   u64() / i64()   side()   tif()       field readers: errors in     │
+ │                 │                               the content, at field_col_   │
+ │                 └─→ integer<Int>(): D3, D4, from_chars                       │
+ │                                                                              │
+ │   next_field()      the only writer of the cursor; missing_field@size        │
+ │   fail(code, col)   keeps only the first error                               │
+ │                                                                              │
+ │   ◆ line_   ◆ pos_   ◆ field_pending_   ◆ field_col_   ◆ error_              │
+ └──────────────────────────────────────────────────────────────────────────────┘
+
+ Cursor over "C,12,5,9"     index   0 1 2 3 4 5 6 7
+                            char    C , 1 2 , 5 , 9
+
+   call         returns   field_col_   pos_   pending
+   (start)        —           0          0     true
+   type()        'C'          0          2     true     ',' at 1
+   u64()          12          2          5     true     ',' at 4
+   u64()          5           5          7     true     ',' at 6
+   finish()       —           5          7     true     → trailing_characters@6 (pos_ − 1)
+
+ Sticky error over "N,7,1,X,1,1,GTC"
+   type() 'N' → u64() 7 → u64() 1 → side() "X": bad_side@6 → i64() 0 → u64() 0 → tif() {} → finish(): no change
+   After the first error, next_field() gives nullopt and each reader gives a zero value.
+```
+
 ## F1. `SubmitLimit` that trades, then rests
 
 A buy takes one ask, then rests its remainder. The events come out in this order.
@@ -290,6 +364,30 @@ How the tests prove the engine correct. The oracle and the engine share only the
  ┆ on each stream  ┆ ┆ L2 book        ┆ ┆ same digests    ┆ ┆ oracle = engine ┆ ┆ engines  ┆
  ┆ [Ph5]           ┆ ┆ [Ph5]          ┆ ┆ [Ph5]           ┆ ┆ [Ph7]           ┆ ┆ [Ph6]    ┆
  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┘
+```
+
+## F4.1. Parser verification
+
+How the tests prove `parse_command` correct. The model parser has a different structure, so one bug cannot hide in both. The hand table checks the model too.
+
+```text
+                               ┌───────────────────────┐
+                               │ docs/SPEC.md §8.1     │
+                               └───────────┬───────────┘
+              ┌────────────────────────────┼────────────────────────────┐
+              ↓                            ↓                            ↓
+ ┌─────────────────────────┐  ┌─────────────────────────┐  ┌─────────────────────────┐
+ │ testing::model_parse    │  │ parse_command (product) │  │ SPEC table: 80 rows     │
+ │ split, then check       │  │ LineReader, one pass    │  │ written by hand         │
+ └────────────┬────────────┘  └────────────┬────────────┘  └────────────┬────────────┘
+              │                            │                            │
+              ↓                            ↓                            ↓
+ ┌───────────────────────────────────────────────────────────────────────────────────┐
+ │ test_parser.cpp                                                                   │
+ │   T1 SPEC table ─→ product and model      T2 parse(format(c)) == c                │
+ │   T3 format(parse(line)) == line          T4 product == model on gen_line         │
+ │   T5 noexcept, 0 allocations, 10 000-byte lines                                   │
+ └───────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## F5. Replay and digests [Ph5]
