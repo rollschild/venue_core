@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 #include <venue_core/messages.hpp>
 #include <venue_core/types.hpp>
@@ -19,6 +20,10 @@ class Oracle {
     [[nodiscard]] ProcessResult process(const VenueCommand& command);
 
     [[nodiscard]] std::size_t live_orders() const noexcept;
+
+    // Append the state text of SPEC §8.3. The oracle has no levels: it sorts
+    // a copy of its orders, then adds up the leaves of each price.
+    void canonical_state(std::string& out) const;
 
    private:
     struct LiveOrder {

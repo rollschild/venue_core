@@ -11,6 +11,7 @@ add_executable(
     parser_model.cpp
     test_parser.cpp
     test_canonical.cpp
+    test_state.cpp
 )
 target_link_libraries(
     venue_core_tests

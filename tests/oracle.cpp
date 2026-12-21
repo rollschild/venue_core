@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <iterator>
+#include <string>
 #include <variant>
 #include <vector>
+#include <venue_core/canonical.hpp>
 #include <venue_core/messages.hpp>
 #include <venue_core/types.hpp>
 
@@ -26,6 +29,51 @@ ProcessResult Oracle::process(const VenueCommand& command) {
 }
 
 std::size_t Oracle::live_orders() const noexcept { return live_.size(); }
+
+void Oracle::canonical_state(std::string& out) const {
+    append_state_header(
+        out,
+        StateHeader{.last_command = last_command_sequence_,
+                    .next_priority = PrioritySequence{next_priority_},
+                    .next_venue_sequence = VenueSequence{next_venue_sequence_},
+                    .next_match_id = MatchId{next_match_id_},
+                    .phase = phase_});
+    for (const Side side : {Side::Buy, Side::Sell}) {
+        // The orders of one side: the best price first, then the oldest
+        // priority first (SPEC §6.1).
+        std::vector<LiveOrder> orders;
+        std::ranges::copy_if(
+            live_, std::back_inserter(orders),
+            [side](const LiveOrder& order) { return order.side == side; });
+        std::ranges::sort(orders,
+                          [side](const LiveOrder& a, const LiveOrder& b) {
+                              if (a.price != b.price) {
+                                  return side == Side::Buy ? a.price > b.price
+                                                           : a.price < b.price;
+                              }
+                              return a.priority < b.priority;
+                          });
+        // One level for each run of equal prices.
+        auto first = orders.begin();
+        while (first != orders.end()) {
+            const Price price = first->price;
+            const auto last = std::find_if(first, orders.end(),
+                                           [price](const LiveOrder& order) {
+                                               return order.price != price;
+                                           });
+            Quantity total{0};
+            for (auto it = first; it != last; ++it) {
+                total += it->leaves;
+            }
+            append_level(out, side, price, total,
+                         static_cast<std::size_t>(std::distance(first, last)));
+            for (auto it = first; it != last; ++it) {
+                append_order(out, *it);
+            }
+            first = last;
+        }
+    }
+}
 
 Disposition Oracle::handle(const SubmitLimit& command) {
     // SPEC §3 SubmitLimit checks #1 to #5, in order. On the first

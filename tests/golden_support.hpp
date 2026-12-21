@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <ranges>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -176,17 +177,43 @@ inline Step accepted(std::string_view label, const VenueCommand& command,
             .events = std::move(events)};
 }
 
-// Process the steps in order. A failure gives the label of its step.
-// After each step, check audit() if the venue has it.
+// Check the state text of SPEC §8.3. Catch2 shows the two texts if they are
+// not equal.
 template <class Venue>
-void run_steps(Venue& venue, const std::vector<Step>& steps) {
+void check_state(const Venue& venue, std::string_view expected) {
+    std::string text;
+    venue.canonical_state(text);
+    CHECK(text == expected);
+}
+
+// The state text that the venue must have after the step with this label.
+struct StateAfter {
+    std::string_view label;
+    std::string_view text;
+};
+
+// Process the steps in order. A failure gives the label of its step.
+// After each step, check audit() if the venue has it, and the state text if
+// `states` has the label of the step.
+template <class Venue>
+void run_steps(Venue& venue, const std::vector<Step>& steps,
+               const std::vector<StateAfter>& states = {}) {
+    std::size_t states_checked = 0;
     for (const Step& step : steps) {
         INFO(step.label);
         const ProcessResult result = venue.process(step.command);
         CHECK(result.disposition == step.disposition);
         CHECK(check_events(result.events, step.events) == -1);
         check_audit(venue);
+        for (const StateAfter& state : states) {
+            if (state.label == step.label) {
+                check_state(venue, state.text);
+                ++states_checked;
+            }
+        }
     }
+    // A label with a typo must not skip its check.
+    CHECK(states_checked == states.size());
 }
 
 }  // namespace venue_core::testing

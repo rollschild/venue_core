@@ -17,7 +17,7 @@ This file holds only diagrams. `SPEC.md` gives the behavior. `DESIGN.md` gives t
 |---|---|
 | 5-minute pitch | L0, L1, F1 |
 | 20-minute deep dive | L0, L1, L1.1, L2.1, L3.1, L3.3, F1, F2, F4 |
-| 45-minute system design | L0 to L3.5 in order, then F1 to F5 (F4.1 and F4.2 with F4, F5.1 to F5.3 with F5) |
+| 45-minute system design | L0 to L3.5 in order, then F1 to F5 (F4.1 to F4.3 with F4, F5.1 to F5.3 with F5) |
 
 ## L0. Context
 
@@ -65,10 +65,10 @@ A command goes down the hot path in one thread. Ph5 adds the text paths around t
  ╚═════════════════════════════════════════╤═══════════════════════════════════════════════╝
                                            │ ProcessResult{disposition, span<events_>}
                                            ↓
-                ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐     ┌────────────────────────┐
-                ┆ canonical.hpp [Ph5]             ┆────→│ fnv1a64                │──→ digests
-                ┆ append_event, canonical_state   ┆     │ event and state digest │
-                └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘     └────────────────────────┘
+                ┌─────────────────────────────────┐     ┌────────────────────────┐
+                │ canonical.hpp                   │────→│ fnv1a64                │──→ digests
+                │ append_event, canonical_state   │     │ event and state digest │
+                └─────────────────────────────────┘     └────────────────────────┘
 ```
 
 ## L1.1. Where commands come from
@@ -419,6 +419,32 @@ How the tests prove `parse_command` correct. The model parser has a different st
  no leading zeros in hex    D5
 ```
 
+## F4.3. State verification
+
+Two independent checks of the state text. The oracle finds a bug in the engine. The hand-written texts find a bug in the shared text functions.
+
+```text
+ ┌──────────────────────────┐   ┌──────────────────────────┐   ┌──────────────────────────┐
+ │ golden_traces.md         │   │ Oracle::canonical_state  │   │ CommandStream (test)     │
+ │ texts written by hand    │   │ flat list: filter, sort, │   │ new IDs from a counter,  │
+ │ (S2, in test_golden.cpp) │   │ group, SUM of the leaves │   │ recent IDs, narrow band  │
+ └────────────┬─────────────┘   └────────────┬─────────────┘   └────────────┬─────────────┘
+              │ ==                           │ == after each command        │ 4 configs × 30 seeds × 500
+              ↓                              ↓                              ↓
+ ┌───────────────────────────────────────────────────────────────────────────────────────┐
+ │ MapEngine::canonical_state: STORED level.total, fifo.size() (D5)                      │
+ │ S1 empty venue   S3 events + state + digests = oracle   S4 append   S5 no ID state    │
+ └───────────────────────────────────────────────────────────────────────────────────────┘
+
+ planted bug                          S3 (oracle)   S2 (by hand)
+ ───────────────────────────────────  ────────────  ────────────
+ engine dump: wrong side or count    caught        caught
+ engine: reduce or fill keeps total   caught        caught
+ engine: no new priority on rest      caught        caught
+ shared append_level / append_order   NOT caught    caught         both sides call the same function
+ shared append_state_header           NOT caught    caught
+```
+
 ## F5. Replay and digests [Ph5]
 
 One log gives two digests. The same log must give the same digests on each run and on each engine.
@@ -459,10 +485,10 @@ One log gives two digests. The same log must give the same digests on each run a
         event digest
 
  after the last line:
- ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐  std::string state  ┌──────────────────────────┐
- ┆ Engine::canonical_state  ┆───────────────────→│ fnv1a64(state)           │──→ state digest
- ┆ [Ph5]                    ┆                    │ starts at the basis      │
- └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘                    └──────────────────────────┘
+ ┌──────────────────────────┐  std::string state  ┌──────────────────────────┐
+ │ Engine::canonical_state  │───────────────────→│ fnv1a64(state)           │──→ state digest
+ │ D5: stored totals        │                    │ starts at the basis      │
+ └──────────────────────────┘                    └──────────────────────────┘
 
  output: counts, append_hex64(event digest), append_hex64(state digest)    16 lowercase hex digits each
 ```

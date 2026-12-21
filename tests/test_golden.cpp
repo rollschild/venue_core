@@ -331,6 +331,13 @@ TEMPLATE_TEST_CASE("golden: trace 1, a sweep at maker prices", "[golden]",
 
     // Book after seq 5: order 5 only.
     CHECK(venue.live_orders() == 1);
+    // Orders 1, 2 and 3 rested with priorities 1 to 3. Order 4 filled
+    // completely and never rested, so order 5 gets priority 4.
+    check_state(venue,
+                "venue_core.state v1\n"
+                "seq cmd=5 prio=5 event=26 match=5 phase=C\n"
+                "L B 103 2 1\n"
+                "O 5 2 1 3 4\n");
 }
 
 TEMPLATE_TEST_CASE("golden: trace 2, reduce keeps priority, replace loses it",
@@ -426,6 +433,16 @@ TEMPLATE_TEST_CASE("golden: trace 2, reduce keeps priority, replace loses it",
     CHECK(check_events(result.events, seq5) == -1);
     check_audit(venue);
 
+    // After seq 5: the reduce kept priority 1. The replace gave order 4 the
+    // new priority 4, behind order 3.
+    check_state(venue,
+                "venue_core.state v1\n"
+                "seq cmd=5 prio=5 event=11 match=1 phase=C\n"
+                "L A 101 12 3\n"
+                "O 1 2 0 2 1\n"
+                "O 3 5 0 5 3\n"
+                "O 4 5 0 5 4\n");
+
     // seq 6: Buy 14 @ 102 IOC. Events #11 to #24.
     result = venue.process(submit(CommandSequence{6}, OrderId{5}, Side::Buy,
                                   Price{102}, Quantity{14}, TimeInForce::Ioc));
@@ -506,6 +523,10 @@ TEMPLATE_TEST_CASE("golden: trace 2, reduce keeps priority, replace loses it",
 
     // Book after seq 6: empty.
     CHECK(venue.live_orders() == 0);
+    // The IOC order 5 never rested: it took no priority.
+    check_state(venue,
+                "venue_core.state v1\n"
+                "seq cmd=6 prio=5 event=25 match=4 phase=C\n");
 }
 
 TEMPLATE_TEST_CASE(
@@ -677,7 +698,19 @@ TEMPLATE_TEST_CASE(
                                                   .price = Price{97},
                                                   .quantity = Quantity{3}})}),
     };
-    run_steps(venue, steps);
+    run_steps(venue, steps,
+              {{"seq 2: order 1 is filled 4 of 10",
+                "venue_core.state v1\n"
+                "seq cmd=2 prio=2 event=8 match=2 phase=C\n"
+                "L A 101 6 1\n"
+                "O 1 6 4 10 1\n"},
+               // Priorities: order 1 is 1, order 3 is 2, order 5 is 3,
+               // order 7 is 4. Orders 2, 4 and 6 never rested.
+               {"seq 11: PUB OrderReplaced carries the leaves, not the total",
+                "venue_core.state v1\n"
+                "seq cmd=11 prio=5 event=31 match=4 phase=C\n"
+                "L B 97 3 1\n"
+                "O 7 3 1 4 4\n"}});
 
     // Book after seq 11: bids 97: order 7 (total 4, filled 1, leaves 3).
     CHECK(venue.live_orders() == 1);
@@ -1164,7 +1197,12 @@ TEMPLATE_TEST_CASE("golden: trace 3c, rejects in the pre-open auction",
                  order_rejected(10, CommandSequence{8}, OrderId{2},
                                 RejectReason::IocInAuction)),
     };
-    run_steps(venue, steps);
+    run_steps(venue, steps,
+              {{"seq 8: still in the auction",
+                "venue_core.state v1\n"
+                "seq cmd=8 prio=2 event=11 match=1 phase=P\n"
+                "L B 100 5 1\n"
+                "O 1 5 0 5 1\n"}});
 
     // Book after seq 8: bids 100: order 1 (5).
     CHECK(venue.live_orders() == 1);
@@ -1213,7 +1251,15 @@ TEMPLATE_TEST_CASE("golden: trace 3d, the pre-open auction does not match",
                                                  .price = Price{99},
                                                  .quantity = Quantity{10}})}),
     };
-    run_steps(venue, steps);
+    run_steps(venue, steps,
+              {{"seq 3: replace inside the bid uses step 3",
+                // In pre-open the book can cross: bid 101 > ask 99.
+                "venue_core.state v1\n"
+                "seq cmd=3 prio=4 event=7 match=1 phase=P\n"
+                "L B 101 10 1\n"
+                "O 2 10 0 10 2\n"
+                "L A 99 10 1\n"
+                "O 3 10 0 10 3\n"}});
     CHECK(venue.live_orders() == 2);
 }
 
@@ -1309,7 +1355,15 @@ TEMPLATE_TEST_CASE("golden: trace 3e, every SubmitLimit reject (continuous)",
                  order_rejected(20, CommandSequence{11}, OrderId{1},
                                 RejectReason::DuplicateOrderId)),
     };
-    run_steps(venue, steps);
+    run_steps(venue, steps,
+              {{"seq 11: #2, the ID of a filled order",
+                // The two collar limits and the maximum quantity.
+                "venue_core.state v1\n"
+                "seq cmd=11 prio=4 event=21 match=2 phase=C\n"
+                "L B 1 1 1\n"
+                "O 3 1 0 1 2\n"
+                "L A 4096 1000000000 1\n"
+                "O 4 1000000000 0 1000000000 3\n"}});
     CHECK(venue.live_orders() == 2);
 }
 
@@ -1333,7 +1387,12 @@ TEMPLATE_TEST_CASE("golden: trace 3e, every SubmitLimit reject (pre-open)",
                         Quantity{5}),
                  rests(3, OrderId{1}, Side::Buy, Price{100}, Quantity{5})),
     };
-    run_steps(venue, steps);
+    run_steps(venue, steps,
+              {{"seq 3: GTC rests; ID 1 is still fresh",
+                "venue_core.state v1\n"
+                "seq cmd=3 prio=2 event=5 match=1 phase=P\n"
+                "L B 100 5 1\n"
+                "O 1 5 0 5 1\n"}});
     CHECK(venue.live_orders() == 1);
 }
 
@@ -1368,7 +1427,13 @@ TEMPLATE_TEST_CASE(
                         Quantity{1}),
                  rests(6, OrderId{11}, Side::Buy, Price{100}, Quantity{1})),
     };
-    run_steps(venue, steps);
+    run_steps(venue, steps,
+              {{"seq 5: 11 > 10; the rejected 20 did not move the mark",
+                "venue_core.state v1\n"
+                "seq cmd=5 prio=3 event=8 match=1 phase=C\n"
+                "L B 100 2 2\n"
+                "O 10 1 0 1 1\n"
+                "O 11 1 0 1 2\n"}});
     CHECK(venue.live_orders() == 2);
 }
 
@@ -1637,7 +1702,26 @@ TEMPLATE_TEST_CASE("golden: trace 4, a replace that can trade", "[golden]",
                                    .canceled_quantity = Quantity{2},
                                    .reason = CancelReason::IocRemainder})}),
     };
-    run_steps(venue, steps);
+    run_steps(
+        venue, steps,
+        {{"seq 5: GTC replace sweeps two asks, the remainder rests",
+          // Order 5 keeps filled 2 of order 3 and gets 7 more.
+          "venue_core.state v1\n"
+          "seq cmd=5 prio=5 event=23 match=4 phase=C\n"
+          "L B 103 1 1\n"
+          "O 5 1 9 10 4\n"},
+         {"seq 10: GTC replace fills completely, never public",
+          "venue_core.state v1\n"
+          "seq cmd=10 prio=8 event=38 match=5 phase=C\n"
+          "L B 98 2 1\n"
+          "O 7 2 3 5 5\n"
+          "L B 97 3 1\n"
+          "O 9 3 0 3 7\n"},
+         // Priorities 1 to 8 went to orders 1, 2, 3, 5, 7, 8, 9
+         // and 11. Orders 4, 6, 10 and 12 never rested.
+         {"seq 12: IOC replace sweeps two bids, the remainder is canceled",
+          "venue_core.state v1\n"
+          "seq cmd=12 prio=9 event=51 match=7 phase=C\n"}});
 
     // Book after seq 12: empty.
     CHECK(venue.live_orders() == 0);

@@ -14,6 +14,7 @@
 #include <unordered_set>
 #include <variant>
 #include <vector>
+#include <venue_core/canonical.hpp>
 #include <venue_core/fifo.hpp>
 #include <venue_core/id_maps.hpp>
 #include <venue_core/messages.hpp>
@@ -85,6 +86,53 @@ class Engine {
         }
 
         return res;
+    }
+
+    // Append the state text of SPEC §8.3 to out: the header, the bid levels,
+    // then the ask levels. The text has no ID state (SPEC §8.3).
+    void canonical_state(std::string& out) const {
+        append_state_header(
+            out, StateHeader{
+                     .last_command = last_command_sequence_,
+                     .next_priority = PrioritySequence{next_priority_},
+                     .next_venue_sequence = VenueSequence{next_venue_sequence_},
+                     .next_match_id = MatchId{next_match_id_},
+                     .phase = phase_});
+        /*
+        // bids
+        bids_.for_each_level([&out](const auto& level) {
+            // each level, from best to worst
+            append_level(out, Side::Buy, level.price, level.total,
+                         level.fifo.size());
+            for (const auto& order : level.fifo) {
+                append_order(out, order);
+            }
+        });
+
+        // asks
+        asks_.for_each_level([&out](const auto& level) {
+            // each level, from best to worst
+            append_level(out, Side::Sell, level.price, level.total,
+                         level.fifo.size());
+            for (const auto& order : level.fifo) {
+                append_order(out, order);
+            }
+        });
+        */
+
+        const auto append_book = [&out]<Side S>(const BookT<S>& book) {
+            book.for_each_level([&out](const auto& level) {
+                // each level, from best to worst
+                append_level(out, S, level.price, level.total,
+                             level.fifo.size());
+                for (const auto& order : level.fifo) {
+                    append_order(out, order);
+                }
+            });
+        };
+
+        append_book(bids_);
+        append_book(asks_);
     }
 
    private:
