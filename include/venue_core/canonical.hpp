@@ -123,8 +123,12 @@ inline constexpr std::uint64_t fnv_prime = 0x100000001b3ULL;
 // fnv1a64(b, fnv1a64(a)) == fnv1a64(a + b).
 [[nodiscard]] constexpr std::uint64_t fnv1a64(
     std::string_view bytes, std::uint64_t hash = fnv_offset_basis) noexcept {
-    // TODO (Ph5 step 2): the body. Until then, the hash does not change.
-    static_cast<void>(bytes);
+    for (const char b : bytes) {
+        // hash = static_cast<unsigned char>(b) xor hash;
+        hash ^= static_cast<unsigned char>(b);
+        hash *= fnv_prime;
+    }
+
     return hash;
 }
 

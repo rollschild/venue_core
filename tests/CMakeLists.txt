@@ -10,6 +10,7 @@ add_executable(
     test_golden.cpp
     parser_model.cpp
     test_parser.cpp
+    test_canonical.cpp
 )
 target_link_libraries(
     venue_core_tests

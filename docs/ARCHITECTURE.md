@@ -17,7 +17,7 @@ This file holds only diagrams. `SPEC.md` gives the behavior. `DESIGN.md` gives t
 |---|---|
 | 5-minute pitch | L0, L1, F1 |
 | 20-minute deep dive | L0, L1, L1.1, L2.1, L3.1, L3.3, F1, F2, F4 |
-| 45-minute system design | L0 to L3.5 in order, then F1 to F5 (F4.1 with F4) |
+| 45-minute system design | L0 to L3.5 in order, then F1 to F5 (F4.1 and F4.2 with F4, F5.1 to F5.3 with F5) |
 
 ## L0. Context
 
@@ -65,10 +65,10 @@ A command goes down the hot path in one thread. Ph5 adds the text paths around t
  ╚═════════════════════════════════════════╤═══════════════════════════════════════════════╝
                                            │ ProcessResult{disposition, span<events_>}
                                            ↓
-                ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐     ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
-                ┆ canonical.hpp [Ph5]             ┆────→┆ fnv1a64 [Ph5]          ┆──→ digests
-                ┆ append_event, canonical_state   ┆     ┆ event and state digest ┆
-                └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘     └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+                ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐     ┌────────────────────────┐
+                ┆ canonical.hpp [Ph5]             ┆────→│ fnv1a64                │──→ digests
+                ┆ append_event, canonical_state   ┆     │ event and state digest │
+                └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘     └────────────────────────┘
 ```
 
 ## L1.1. Where commands come from
@@ -390,20 +390,135 @@ How the tests prove `parse_command` correct. The model parser has a different st
  └───────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+## F4.2. Digest verification
+
+`test_canonical.cpp` checks `fnv1a64` and `append_hex64` against SPEC §8.4 and a slow model.
+
+```text
+ ┌──────────────────────┐   ┌──────────────────────────┐   ┌──────────────────────────┐
+ │ SPEC §8.4 vectors    │   │ model_fnv1a64 (test)     │   │ properties               │
+ │ "", "a", "foobar",   │   │ std::uint8_t bytes:      │   │ chaining at each split   │
+ │ "\xff", "\x80"       │   │ no sign can get in       │   │ one bit changed → new h  │
+ └──────────┬───────────┘   └────────────┬─────────────┘   └────────────┬─────────────┘
+            │ STATIC_REQUIRE             │ = fnv1a64                    │ random bytes, seeds
+            ↓                            ↓                              ↓
+ ┌─────────────────────────────────────────────────────────────────────────────────────┐
+ │ test_canonical.cpp                                                                  │
+ │   D1 vectors at compile time      D2 256 bytes, 20 000 random cases, 1 MiB = model  │
+ │   D3 chaining: each split point, 4 KiB parts      D4 a change of one bit            │
+ │   D5 hex: 16 lowercase digits, leading zeros, read back                             │
+ └─────────────────────────────────────────────────────────────────────────────────────┘
+
+ planted bug                caught by
+ ─────────────────────────  ──────────────────────────────────────
+ no unsigned char cast      D1 "\xff", D2      (not by "", "a", "foobar")
+ multiply, then XOR (FNV-1) D1, D2
+ seed ignored               D1 chained vector, D3
+ even prime                 D1, D2, D4
+ a byte skipped             D1, D2, D3, D4
+ no leading zeros in hex    D5
+```
+
 ## F5. Replay and digests [Ph5]
 
 One log gives two digests. The same log must give the same digests on each run and on each engine.
 
 ```text
- venue_tools replay <file>
-   file ─→ for_each_line ─→ parse_command ─→ process ─→ append_event ─→ fnv1a64 ─→ event digest
-                                                │
-                                                │ after the last command
-                                                └─→ canonical_state ─→ fnv1a64 ─→ state digest
+ venue_tools replay <file>          cold path; it calls the hot path one time for each line
 
-   for_each_line   splits the buffer with memchr; each line is a string_view
-   parse_command   returns expected<VenueCommand, ParseError>
-   append_event    writes the fields as text
-   fnv1a64         continues one running hash over the text
- Run it twice. Equal digests = deterministic engine (Ph5 exit).
+ ┌──────────────────────────┐
+ │ command log file         │
+ └────────────┬─────────────┘
+              │ read one time into buf                     replay ◆── buf
+              ↓
+ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
+ ┆ for_each_line [Ph5]      ┆  memchr finds each '\n'
+ └┄┄┄┄┄┄┄┄┄┄┄┄┬┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+              │ string_view line, without '\n'             line ○── buf (no copy)
+              ↓
+ ┌──────────────────────────┐
+ │ parse_command            │──→ ParseError ─→ stderr: line, column, code ─→ exit 2
+ └────────────┬─────────────┘
+              │ VenueCommand, a value on the stack
+              ↓
+ ╔══════════════════════════╗
+ ║ Engine::process          ║  the hot path; it has no text
+ ╚════════════╤═════════════╝
+              │ span<const VenueEventEnvelope>             span ○── engine events_ (valid to the next process)
+              ↓
+ ┌──────────────────────────┐
+ │ append_event             │  one line for each event
+ └────────────┬─────────────┘
+              │ std::string text: the event lines of one command    replay ◆── text
+              ↓
+ ┌──────────────────────────┐
+ │ h = fnv1a64(text, h)     │  then text.clear(): the capacity stays
+ └────────────┬─────────────┘
+              │ uint64_t h: 8 bytes, the full hash state, carried to the next line
+              ↓
+        event digest
+
+ after the last line:
+ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐  std::string state  ┌──────────────────────────┐
+ ┆ Engine::canonical_state  ┆───────────────────→│ fnv1a64(state)           │──→ state digest
+ ┆ [Ph5]                    ┆                    │ starts at the basis      │
+ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘                    └──────────────────────────┘
+
+ output: counts, append_hex64(event digest), append_hex64(state digest)    16 lowercase hex digits each
+```
+
+### F5.1. Who calls whom
+
+Only replay knows all the parts. The parser, the engine and the hash do not call each other.
+
+```text
+ replay(file)
+ │
+ ├─ buf = read the file                            one allocation
+ ├─ h = fnv_offset_basis
+ ├─ for_each_line(buf, [&](string_view line) {
+ │     ├─ r = parse_command(line)                  no allocation, no throw
+ │     ├─ if (!r) → write line, column, code → exit 2
+ │     ├─ res = engine.process(*r)
+ │     ├─ for each event e in res.events:
+ │     │     └─ append_event(text, e)
+ │     ├─ h = fnv1a64(text, h)
+ │     └─ text.clear()
+ │  })
+ ├─ event digest = h
+ ├─ engine.canonical_state(state)
+ ├─ state digest = fnv1a64(state)
+ └─ write the counts and the two digests
+
+ memory: buf + one text buffer + 8 bytes of hash, for a log of any length
+```
+
+### F5.2. Chaining
+
+The `hash` argument continues a hash. Thus replay hashes the text of one command, and then clears it.
+
+```text
+ basis ─→ fnv1a64(line 1) ─→ h1 ─→ fnv1a64(line 2, h1) ─→ h2 ─→ ... ─→ hN
+
+ hN == fnv1a64(line 1 + line 2 + ... + line N)        fnv1a64(a + b) == fnv1a64(b, fnv1a64(a))
+
+ for each byte:   h = h XOR byte    then    h = h × 0x100000001b3 (mod 2^64)
+                  ↑ unsigned char: a byte 0xFF is 255, never -1
+```
+
+### F5.3. Why a digest of the text
+
+```text
+ what to compare      result
+ ───────────────────  ─────────────────────────────────────────────────────────────────────
+ engine bytes         no:  node addresses and padding change on each run; each engine has its own layout
+ full event text      yes: exact, but large: approx. 135 MB for 1M commands (assumption: 3 events, 45 B each)
+ digest of the text   yes: 16 hex digits; it finds a difference, the text shows where
+
+ run A ─→ digest A ─┐
+                    ├─→ equal ─→ same behavior
+ run B ─→ digest B ─┘     │
+                          └ different ─→ write both texts ─→ diff ─→ the first different line
+
+ the same check:  run twice (Ph5 exit)   MapEngine vs oracle   golden digests in CI   restart vs no restart (Ph10)
 ```
