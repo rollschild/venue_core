@@ -17,7 +17,7 @@ This file holds only diagrams. `SPEC.md` gives the behavior. `DESIGN.md` gives t
 |---|---|
 | 5-minute pitch | L0, L1, F1 |
 | 20-minute deep dive | L0, L1, L1.1, L2.1, L3.1, L3.3, F1, F2, F4 |
-| 45-minute system design | L0 to L3.5 in order, then F1 to F5 (F4.1 to F4.3 with F4, F5.1 to F5.3 with F5) |
+| 45-minute system design | L0 to L3.5 in order, then F1 to F5 (F4.1 to F4.3 with F4, F5.1 to F5.4 with F5) |
 
 ## L0. Context
 
@@ -100,6 +100,119 @@ Each source and its path into the engine. Only tools, tests and recovery use tex
  ┆ order gateway (P2 project)       ┆════ OUCH over TCP, binary decode ═→║                      ║
  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘                                 ╚══════════════════════╝
                                      the hot path: binary in, no text, no parse
+```
+
+## L1.2. Ph5 components: who calls whom [Ph5]
+
+Replay is the hub. The parser, the engine, the text functions and the hash do not call each other.
+
+```text
+ ┌───────────────────────────────────────────────────────────────────────────────────────────────┐
+ │ apps/venue_tools: the process edge. Only this box does I/O: argv, files, stdout, exit codes   │
+ │   gen <seed> <count>                                    replay <file>                         │
+ └─────────┬────────────────────────────────────────────────────────┬────────────────────────────┘
+           │ next()                                                 │ replay_log(bytes) returns expected<ReplayResult, ReplayError>
+           ↓                                                        ↓
+ ┌────────────────────────┐                    ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
+ │ CommandStream (tests/) │                    ┆ replay: replay.hpp, replay.cpp  [Ph5]        ┆
+ │ seeded VenueCommands   │                    ┆ the only box that calls all the boxes below  ┆
+ └───────────┬────────────┘                    └┄┄┄┬┄┄┄┄┄┄┄┄┄┄┄┄┄┬┄┄┄┄┄┄┄┄┄┄┄┄┄┬┄┄┄┄┄┄┄┄┄┄┬┄┄┄┘
+             │ VenueCommand                        │ 1           │ 2           │ 3        │ 4
+             ↓                                     ↓             ↓             ↓          ↓
+ ┌────────────────────────┐   ┌─────────────────────────┐ ┌─────────────┐ ┌───────────┐ ┌─────────┐
+ │ format_command         │   │ parser                  │ │ Engine      │ │ canonical │ │ fnv1a64 │
+ │ (in parser) → text     │   │ for_each_line  [Ph5]    │ │ process     │ │ append_   │ │         │
+ │ "N,1,1,S,96,19,IOC\n"  │   │ parse_command           │ │ canonical_  │ │ event     │ │         │
+ └────────────────────────┘   └─────────────────────────┘ │ state       │ │           │ │         │
+                                                          └──────┬──────┘ └─────┬─────┘ └─────────┘
+                                                                 │ append_level │
+                                                                 └─────────────→┘
+ 1 split the bytes into lines, parse each line      2 run each command, then dump the state
+ 3 write each event as a line                       4 hash the event lines and the state text
+```
+
+One replay, in time order. Each arrow is a call or a return.
+
+```text
+ venue_tools   replay_log    for_each_line   parse_command   Engine    canonical   fnv1a64   message
+      │             │              │               │            │          │          │
+      │────────────→│              │               │            │          │          │      replay_log(bytes)
+      │             │─────────────→│               │            │          │          │      for_each_line(log, f)
+      │             │              │               │            │          │          │        memchr finds the next '\n'; line = a view into bytes
+      │             │←─────────────│               │            │          │          │      f(line)
+      │             │─────────────────────────────→│            │          │          │      parse_command(line)
+      │             │←─────────────────────────────│            │          │          │      VenueCommand, or ParseError: f returns false, the loop stops
+      │             │──────────────────────────────────────────→│          │          │      engine.process(command)
+      │             │←──────────────────────────────────────────│          │          │      span<const VenueEventEnvelope>: valid until the next process
+      │             │─────────────────────────────────────────────────────→│          │      append_event(text, e), for each event
+      │             │────────────────────────────────────────────────────────────────→│      h = fnv1a64(text, h), then text.clear()
+      │             │─────────────→│               │            │          │          │      f returns true: the next line
+      │             │              │               │            │          │          │        ... the same for each line ...
+      │             │←─────────────│               │            │          │          │      the number of lines given to f
+      │             │──────────────────────────────────────────→│          │          │      engine.canonical_state(state)
+      │             │              │               │            │─────────→│          │      append_state_header, append_level, append_order
+      │             │────────────────────────────────────────────────────────────────→│      state digest = fnv1a64(state)
+      │←────────────│              │               │            │          │          │      ReplayResult, or ReplayError{line_number, ParseError}
+```
+
+Who owns each buffer. A view (○) must not outlive its owner (◆).
+
+```text
+ ┌──────────────────────────────────────┐
+ │ venue_tools::replay()                │
+ │ ◆ std::string bytes  (the whole file)│ ○───────────────────────┐ line: string_view into bytes, no copy
+ └──────────────────┬───────────────────┘                         │
+                    │ string_view log  (no copy)                  │
+                    ↓                                             │
+ ┌──────────────────────────────────────┐                         │
+ │ replay_log()                         │                         │
+ │ ◆ MapEngine engine                   │                         │
+ │ ◆ std::string text  (one command)    │    clear() after each command: the capacity stays
+ │ ◆ std::string state (end of run)     │                         │
+ │ ◆ std::uint64_t h   (8 bytes)        │    the whole hash state, carried from line to line
+ │ ◆ the lambda f  (captures by &)      │←────────────────────────┘
+ └──────────────────┬───────────────────┘
+                    │ owns
+                    ↓
+ ┌──────────────────────────────────────┐
+ │ Engine                               │
+ │ ◆ events_  (reused vector)           │ ○──→ span<const VenueEventEnvelope> in ProcessResult
+ │ ◆ bids_, asks_, locator_, counters   │      valid until the next process(): use it at once
+ └──────────────────────────────────────┘
+```
+
+The error path (DESIGN.md §3.5).
+
+```text
+ for_each_line gives a line
+          │
+          ↓
+ ┌─────────────────┐  no   ┌──────────────────────────────────┐   ┌─────────────────────────────────┐
+ │ parse_command   │──────→│ keep ReplayError{n, ParseError}  │──→│ for_each_line stops at once     │
+ │ gives a command?│       │ f returns false                  │   │ (no later line runs)            │
+ └────────┬────────┘       └──────────────────────────────────┘   └────────────────┬────────────────┘
+          │ yes                                                                    │
+          ↓                                                                        ↓
+ ┌─────────────────┐       ┌──────────────────────────────────┐   ┌─────────────────────────────────┐
+ │ process,        │       │ end of buf: canonical_state,     │   │ replay_log returns the error    │
+ │ append, hash    │       │ fnv1a64 → ReplayResult           │   │ venue_tools: "line 3, column 5: │
+ │ f returns true  │       │ venue_tools prints, exit 0       │   │ bad_integer", exit 2            │
+ └────────┬────────┘       └──────────────────────────────────┘   └─────────────────────────────────┘
+          │ next line, or the end of buf ─→ (box at the right)
+          ↓
+```
+
+```text
+ compile time: who includes whom (an arrow points to the included header)
+
+ layer 3   apps/venue_tools.cpp ──→ replay.hpp, parser.hpp, canonical.hpp, tests/command_stream.hpp
+ layer 2   src/replay.cpp ──→ replay.hpp ──→ parser.hpp          (the loop body adds engine.hpp, canonical.hpp)
+ layer 1   engine.hpp ──→ canonical.hpp, side_books.hpp, id_maps.hpp, fifo.hpp
+           parser.hpp ──→ messages.hpp                            src/parser.cpp ──→ canonical.hpp
+ layer 0   canonical.hpp ──→ messages.hpp ──→ types.hpp
+
+ parser.hpp does not include engine.hpp, and engine.hpp does not include parser.hpp.
+ Thus the engine never sees text, and the parser never sees the book.
 ```
 
 ## L2.1. Engine: one command
@@ -547,4 +660,26 @@ The `hash` argument continues a hash. Thus replay hashes the text of one command
                           └ different ─→ write both texts ─→ diff ─→ the first different line
 
  the same check:  run twice (Ph5 exit)   MapEngine vs oracle   golden digests in CI   restart vs no restart (Ph10)
+```
+
+### F5.4. What a digest is compared to
+
+A digest alone proves nothing. Each reference proves one property, and each misses one class of bug.
+
+```text
+                                ┌───────────────────────────────────┐
+                                │ replay_log(log) on MapEngine      │
+                                │ → event digest, state digest      │
+                                └─────────────────┬─────────────────┘
+                                                  │ compared to
+       ┌──────────────────┬──────────────────┬────┴─────────────┬──────────────────┬──────────────────┐
+       ↓                  ↓                  ↓                  ↓                  ↓                  ↓
+ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐  ┌───────────────┐  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
+ ┆ the same log, ┆  ┆ the same log, ┆  ┆ a stored      ┆  ┆ another book  ┆  │ the oracle    │  ┆ restart from  ┆
+ ┆ run 2, in the ┆  ┆ run 2, a new  ┆  ┆ golden digest ┆  ┆ variant on    ┆  │ (state text   │  ┆ snapshot +    ┆
+ ┆ same process  ┆  ┆ process       ┆  ┆ in the tests  ┆  ┆ the same log  ┆  │ per command)  │  ┆ journal       ┆
+ ┆ [Ph5, next]   ┆  ┆ [Ph5 exit]    ┆  ┆ [Ph5, next]   ┆  ┆ [Ph9]         ┆  │ [done: S3]    │  ┆ [Ph10]        ┆
+ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘  └───────────────┘  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+   determinism        determinism with   no change since    the variant =      correct logic      recovery gives
+                      new addresses      the commit         the baseline                          the same state
 ```
