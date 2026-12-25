@@ -149,12 +149,14 @@ Replay proves that the engine is deterministic: the same command log gives the s
 | `canonical.hpp`         | `append_state_header`, `append_level`, `append_order` | Append the lines of SPEC §8.3. The engine and the oracle use the same functions.      |
 | `canonical.hpp`         | `fnv1a64(bytes, h)` (`constexpr`, `noexcept`) | Continues the hash `h` over `bytes`. `fnv1a64(a + b) == fnv1a64(b, fnv1a64(a))`.               |
 | `engine.hpp`            | `Engine::canonical_state(out) const`          | Appends the state text of SPEC §8.3.                                                           |
-| `replay.hpp`            | `replay_log(log, config)`                     | Runs the log on `MapEngine`. Returns the counts and the two digests, or the first parse error with its line number (D7). No file I/O. |
+| `replay.hpp`            | `replay_log(log, config, texts)`              | Runs the log on `MapEngine`. Returns the counts and the two digests, or the first parse error with its line number (D7). No file I/O. If `texts` is not null, it also gets the two texts (D8). |
 | `apps/venue_tools.cpp`  | `venue_tools gen <seed> <count>`              | Writes `<count>` commands of a seeded generator to stdout.                                     |
 | `apps/venue_tools.cpp`  | `venue_tools replay <file>`                   | Reads the file and calls `replay_log`. Writes the counts and the two digests.                  |
+| `apps/venue_tools.cpp`  | `venue_tools replay <file> --text <e> <s>`    | Also writes the event text to `<e>` and the state text to `<s>`, for a diff (D8).               |
 
 - D6 (a): the callback of `for_each_line` returns `bool`. The stop is part of the contract, and no line runs after an error.
 - D7 (a): the replay loop is in the library. The tests call it in the process. Ph10 recovery and the Round 2 benchmark use it again.
+- D8 (a): `replay_log` has an optional sink for the texts. The text in a diff is the text that the digest covers. A second loop in `venue_tools` can drift from the digest.
 
 ### 3.3 Data flow
 

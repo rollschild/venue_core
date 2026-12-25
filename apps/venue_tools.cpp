@@ -2,6 +2,9 @@
 //   venue_tools gen <seed> <count>   Write <count> commands to stdout.
 //   venue_tools replay <file>        Replay the file. Write the counts and
 //                                    the two digests.
+//   venue_tools replay <file> --text <events_file> <state_file>
+//                                    Also write the two texts that the
+//                                    digests cover, for a diff (D8).
 // Exit codes: 0 success; 1 bad arguments or a file error; 2 a line of the
 // file does not parse (DESIGN.md §3.5).
 #include <charconv>
@@ -20,6 +23,7 @@
 #include <venue_core/canonical.hpp>
 #include <venue_core/parser.hpp>
 #include <venue_core/replay.hpp>
+#include <venue_core/types.hpp>
 
 #include "command_stream.hpp"
 
@@ -34,7 +38,8 @@ constexpr std::size_t write_chunk = std::size_t{1} << 16U;
 constexpr std::string_view usage =
     "Usage:\n"
     "  venue_tools gen <seed> <count>\n"
-    "  venue_tools replay <file>\n";
+    "  venue_tools replay <file>\n"
+    "  venue_tools replay <file> --text <events_file> <state_file>\n";
 
 // A decimal u64 with no other characters, else nullopt.
 std::optional<std::uint64_t> to_u64(std::string_view text) {
@@ -72,6 +77,20 @@ std::optional<std::string> read_file(const char* path) {
     return bytes;
 }
 
+bool write_file(const char* path, std::string_view text) {
+    std::ofstream out(path, std::ios::binary);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    return static_cast<bool>(out);
+}
+
+void write_error(std::string_view first, std::string_view second) {
+    std::string message = "venue_tools: ";
+    message += first;
+    message += second;
+    message += '\n';
+    static_cast<void>(write_all(stderr, message));
+}
+
 // Named fields, so that the seed and the count cannot change places.
 struct GenRequest {
     std::uint64_t seed;
@@ -94,26 +113,43 @@ int gen(const GenRequest& request) {
     return write_all(stdout, out) ? EXIT_SUCCESS : exit_bad_input;
 }
 
-int replay(const char* path) {
-    const std::optional<std::string> bytes = read_file(path);
+// The paths of a replay. events and state are null if the texts are not
+// written.
+struct ReplayRequest {
+    const char* log{nullptr};
+    const char* events{nullptr};
+    const char* state{nullptr};
+};
+
+int replay(const ReplayRequest& request) {
+    const std::optional<std::string> bytes = read_file(request.log);
     if (!bytes) {
-        std::string message = "venue_tools: cannot read the file ";
-        message += path;
-        message += '\n';
-        static_cast<void>(write_all(stderr, message));
+        write_error("cannot read the file ", request.log);
         return exit_bad_input;
     }
-    const auto result = replay_log(*bytes);
+    ReplayTexts texts;
+    const bool with_texts = request.events != nullptr;
+    const auto result =
+        replay_log(*bytes, VenueConfig{}, with_texts ? &texts : nullptr);
     if (!result) {
-        std::string message = "venue_tools: line ";
+        std::string message = "line ";
         append_u64(message, result.error().line_number);
         message += ", column ";
         append_u64(message, result.error().error.column);
         message += ": ";
         message += to_string(result.error().error.code);
-        message += '\n';
-        static_cast<void>(write_all(stderr, message));
+        write_error(message, "");
         return exit_parse_error;
+    }
+    if (with_texts) {
+        if (!write_file(request.events, texts.events)) {
+            write_error("cannot write the file ", request.events);
+            return exit_bad_input;
+        }
+        if (!write_file(request.state, texts.state)) {
+            write_error("cannot write the file ", request.state);
+            return exit_bad_input;
+        }
     }
     std::string out = "commands=";
     append_u64(out, result->commands);
@@ -139,7 +175,12 @@ int main(int argc, char** argv) {
         }
     }
     if (args.size() == 3 && std::string_view{args[1]} == "replay") {
-        return replay(args[2]);
+        return replay(ReplayRequest{.log = args[2]});
+    }
+    if (args.size() == 6 && std::string_view{args[1]} == "replay" &&
+        std::string_view{args[3]} == "--text") {
+        return replay(
+            ReplayRequest{.log = args[2], .events = args[4], .state = args[5]});
     }
     static_cast<void>(write_all(stderr, usage));
     return exit_bad_input;

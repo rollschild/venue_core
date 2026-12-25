@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <string>
 #include <string_view>
 #include <venue_core/parser.hpp>
 #include <venue_core/types.hpp>
@@ -25,10 +26,20 @@ struct ReplayError {
     ParseError error;
 };
 
+// The texts that the two digests cover. Use them to find the first different
+// line when two digests are not equal (ARCHITECTURE.md F5.3, D8).
+struct ReplayTexts {
+    std::string events;  // all event lines, in order
+    std::string state;   // the state text after the last command
+};
+
 // Run each line of log on a new MapEngine with this config. Stop at the
-// first line that does not parse (DESIGN.md §3.5).
+// first line that does not parse (DESIGN.md §3.5). If texts is not null,
+// also append the event lines and the state text to it. After a parse error,
+// texts has the event lines of the lines before the error, and no state text.
 [[nodiscard]] std::expected<ReplayResult, ReplayError> replay_log(
-    std::string_view log, const VenueConfig& config = {});
+    std::string_view log, const VenueConfig& config = {},
+    ReplayTexts* texts = nullptr);
 
 }  // namespace venue_core
 

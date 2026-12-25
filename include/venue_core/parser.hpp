@@ -48,6 +48,7 @@ void format_command(std::string& out, const VenueCommand& command);
 // If f returns false, stop (DESIGN.md §3.2, D6). Return the number of lines
 // given to f. f is a value, as in the standard algorithms.
 template <class F>
+/* boolean-testable */
     requires std::predicate<F&, std::string_view>
 std::size_t for_each_line(std::string_view buf, F f) {
     // In libstdc++, `std::string_view::iterator` is raw `const char*`

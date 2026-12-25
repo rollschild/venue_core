@@ -13,6 +13,7 @@ add_executable(
     test_canonical.cpp
     test_state.cpp
     test_lines.cpp
+    test_replay.cpp
 )
 target_link_libraries(
     venue_core_tests
@@ -23,3 +24,13 @@ venue_core_enable_warnings(venue_core_tests)
 # Register every TEST_CASE with CTest individually.
 # A test that does not end fails after 60 s and does not stop the run.
 catch_discover_tests(venue_core_tests PROPERTIES TIMEOUT 60)
+
+# R6 and R7: venue_tools in new processes (cli_test.cmake).
+add_test(
+    NAME "cli: venue_tools in new processes"
+    COMMAND
+        ${CMAKE_COMMAND} -DTOOLS=$<TARGET_FILE:venue_tools>
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/cli -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/cli_test.cmake
+)
+set_tests_properties("cli: venue_tools in new processes" PROPERTIES TIMEOUT 60)

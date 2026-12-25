@@ -608,28 +608,36 @@ One log gives two digests. The same log must give the same digests on each run a
 
 ### F5.1. Who calls whom
 
-Only replay knows all the parts. The parser, the engine and the hash do not call each other.
+Only `replay_log` knows all the parts. The parser, the engine and the hash do not call each other. `venue_tools` owns the file and the exit code (D7).
 
 ```text
- replay(file)
+ venue_tools replay <file> [--text <e> <s>]
  │
- ├─ buf = read the file                            one allocation
- ├─ h = fnv_offset_basis
- ├─ for_each_line(buf, [&](string_view line) {
- │     ├─ r = parse_command(line)                  no allocation, no throw
- │     ├─ if (!r) → write line, column, code → exit 2
- │     ├─ res = engine.process(*r)
- │     ├─ for each event e in res.events:
- │     │     └─ append_event(text, e)
- │     ├─ h = fnv1a64(text, h)
- │     └─ text.clear()
- │  })
- ├─ event digest = h
- ├─ engine.canonical_state(state)
- ├─ state digest = fnv1a64(state)
- └─ write the counts and the two digests
+ ├─ bytes = read the file                          one allocation    ── fail → exit 1
+ ├─ r = replay_log(bytes, config, texts or null)
+ │   │
+ │   ├─ engine = MapEngine{config}, text = "", h = fnv_offset_basis
+ │   ├─ n = for_each_line(bytes, [&](string_view line) {
+ │   │     ├─ c = parse_command(line)              no allocation, no throw
+ │   │     ├─ if (!c) → keep the error → return false
+ │   │     ├─ res = engine.process(*c)
+ │   │     ├─ for each event e in res.events:      valid until the next process
+ │   │     │     └─ append_event(text, e)
+ │   │     ├─ h = fnv1a64(text, h)
+ │   │     ├─ if (texts) texts->events += text     D8
+ │   │     ├─ text.clear()                         keeps the capacity
+ │   │     └─ return true
+ │   │  })
+ │   ├─ error kept → unexpected{line n, column, code}
+ │   ├─ engine.canonical_state(state)
+ │   ├─ if (texts) texts->state += state           D8
+ │   └─ return {n commands, events, h, fnv1a64(state)}
+ │
+ ├─ r is an error → write "line N, column C: code"  ── exit 2
+ ├─ --text → write texts->events to <e>, texts->state to <s>   ── fail → exit 1
+ └─ write the counts and the two digests            ── exit 0
 
- memory: buf + one text buffer + 8 bytes of hash, for a log of any length
+ memory: bytes + one text buffer + 8 bytes of hash, for a log of any length (without --text)
 ```
 
 ### F5.2. Chaining
