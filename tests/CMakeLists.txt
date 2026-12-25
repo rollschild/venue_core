@@ -12,6 +12,7 @@ add_executable(
     test_parser.cpp
     test_canonical.cpp
     test_state.cpp
+    test_lines.cpp
 )
 target_link_libraries(
     venue_core_tests
@@ -20,4 +21,5 @@ target_link_libraries(
 venue_core_enable_warnings(venue_core_tests)
 
 # Register every TEST_CASE with CTest individually.
-catch_discover_tests(venue_core_tests)
+# A test that does not end fails after 60 s and does not stop the run.
+catch_discover_tests(venue_core_tests PROPERTIES TIMEOUT 60)

@@ -3,7 +3,7 @@ add_library(venue_core::venue_core ALIAS venue_core_lib)
 
 target_sources(
     venue_core_lib
-    PRIVATE types.cpp canonical.cpp parser.cpp
+    PRIVATE types.cpp canonical.cpp parser.cpp replay.cpp
     PUBLIC
         FILE_SET HEADERS
             BASE_DIRS "${PROJECT_SOURCE_DIR}/include"
@@ -16,6 +16,7 @@ target_sources(
                 "${PROJECT_SOURCE_DIR}/include/venue_core/id_maps.hpp"
                 "${PROJECT_SOURCE_DIR}/include/venue_core/canonical.hpp"
                 "${PROJECT_SOURCE_DIR}/include/venue_core/parser.hpp"
+                "${PROJECT_SOURCE_DIR}/include/venue_core/replay.hpp"
 )
 
 target_compile_features(venue_core_lib PUBLIC cxx_std_23)
