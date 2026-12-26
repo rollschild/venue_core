@@ -12,6 +12,7 @@
 
 #include "golden_support.hpp"
 #include "oracle.hpp"
+#include "stream_check.hpp"
 
 using namespace venue_core;
 using namespace venue_core::testing;
@@ -36,7 +37,8 @@ std::vector<VenueEventEnvelope> rests(std::uint64_t sequence, OrderId id,
 }  // namespace
 
 TEMPLATE_TEST_CASE("golden: a submit on an empty book rests and is announced",
-                   "[golden]", testing::Oracle, MapEngine) {
+                   "[golden]", testing::Watched<testing::Oracle>,
+                   testing::Watched<MapEngine>) {
     // SubmitLimit{seq 1, id 10, Buy, 100, 5, Gtc} on an empty book.
     // Expect: Accepted; #1 PRV OrderAccepted{10, Buy, 100, 5, Gtc};
     //         #2 PUB PublicAddOrder{10, Buy, 100, 5}; 1 live order.
@@ -69,7 +71,8 @@ TEMPLATE_TEST_CASE("golden: a submit on an empty book rests and is announced",
 }
 
 TEMPLATE_TEST_CASE("golden: a reject still uses its command sequence",
-                   "[golden]", testing::Oracle, MapEngine) {
+                   "[golden]", testing::Watched<testing::Oracle>,
+                   testing::Watched<MapEngine>) {
     // SPEC §3, readiness Q7.
     // seq 1: SubmitLimit id 3, Buy, 100, 5, Gtc. It rests.
     // seq 7: SubmitLimit id 3 again.
@@ -152,7 +155,8 @@ TEMPLATE_TEST_CASE("golden: a reject still uses its command sequence",
 }
 
 TEMPLATE_TEST_CASE("golden: trace 1, a sweep at maker prices", "[golden]",
-                   testing::Oracle, MapEngine) {
+                   testing::Watched<testing::Oracle>,
+                   testing::Watched<MapEngine>) {
     TestType venue{golden_config()};
 
     // seq 1: Sell 3 @ 101 GTC. Events #1, #2.
@@ -341,7 +345,8 @@ TEMPLATE_TEST_CASE("golden: trace 1, a sweep at maker prices", "[golden]",
 }
 
 TEMPLATE_TEST_CASE("golden: trace 2, reduce keeps priority, replace loses it",
-                   "[golden]", testing::Oracle, MapEngine) {
+                   "[golden]", testing::Watched<testing::Oracle>,
+                   testing::Watched<MapEngine>) {
     // docs/golden_traces.md, trace 2. Copy each list from the document.
     TestType venue{golden_config()};
 
@@ -531,7 +536,7 @@ TEMPLATE_TEST_CASE("golden: trace 2, reduce keeps priority, replace loses it",
 
 TEMPLATE_TEST_CASE(
     "golden: trace 2b, reduce and cancel on a partly filled order", "[golden]",
-    testing::Oracle, MapEngine) {
+    testing::Watched<testing::Oracle>, testing::Watched<MapEngine>) {
     // docs/golden_traces.md, trace 2b. The default VenueConfig.
     TestType venue{golden_config()};
     const std::vector<Step> steps{
@@ -717,7 +722,8 @@ TEMPLATE_TEST_CASE(
 }
 
 TEMPLATE_TEST_CASE("golden: trace 3a, every reject in continuous trading",
-                   "[golden]", testing::Oracle, MapEngine) {
+                   "[golden]", testing::Watched<testing::Oracle>,
+                   testing::Watched<MapEngine>) {
     // docs/golden_traces.md, trace 3a. The default VenueConfig.
     TestType venue{golden_config()};
     const std::vector<Step> steps{
@@ -1056,7 +1062,8 @@ TEMPLATE_TEST_CASE("golden: trace 3a, every reject in continuous trading",
 }
 
 TEMPLATE_TEST_CASE("golden: trace 3b, rejects under strictly increasing IDs",
-                   "[golden]", testing::Oracle, MapEngine) {
+                   "[golden]", testing::Watched<testing::Oracle>,
+                   testing::Watched<MapEngine>) {
     // docs/golden_traces.md, trace 3b.
     TestType venue{
         golden_config(VenueConfig{.id_policy = IdPolicy::StrictlyIncreasing})};
@@ -1143,7 +1150,8 @@ TEMPLATE_TEST_CASE("golden: trace 3b, rejects under strictly increasing IDs",
 }
 
 TEMPLATE_TEST_CASE("golden: trace 3c, rejects in the pre-open auction",
-                   "[golden]", testing::Oracle, MapEngine) {
+                   "[golden]", testing::Watched<testing::Oracle>,
+                   testing::Watched<MapEngine>) {
     // docs/golden_traces.md, trace 3c.
     TestType venue{golden_config(VenueConfig{.start_in_auction = true})};
     const std::vector<Step> steps{
@@ -1209,7 +1217,8 @@ TEMPLATE_TEST_CASE("golden: trace 3c, rejects in the pre-open auction",
 }
 
 TEMPLATE_TEST_CASE("golden: trace 3d, the pre-open auction does not match",
-                   "[golden]", testing::Oracle, MapEngine) {
+                   "[golden]", testing::Watched<testing::Oracle>,
+                   testing::Watched<MapEngine>) {
     // docs/golden_traces.md, trace 3d.
     TestType venue{golden_config(VenueConfig{.start_in_auction = true})};
     const std::vector<Step> steps{
@@ -1264,7 +1273,8 @@ TEMPLATE_TEST_CASE("golden: trace 3d, the pre-open auction does not match",
 }
 
 TEMPLATE_TEST_CASE("golden: trace 3e, every SubmitLimit reject (continuous)",
-                   "[golden]", testing::Oracle, MapEngine) {
+                   "[golden]", testing::Watched<testing::Oracle>,
+                   testing::Watched<MapEngine>) {
     // docs/golden_traces.md, trace 3e (a).
     TestType venue{golden_config()};
     const std::vector<Step> steps{
@@ -1368,7 +1378,8 @@ TEMPLATE_TEST_CASE("golden: trace 3e, every SubmitLimit reject (continuous)",
 }
 
 TEMPLATE_TEST_CASE("golden: trace 3e, every SubmitLimit reject (pre-open)",
-                   "[golden]", testing::Oracle, MapEngine) {
+                   "[golden]", testing::Watched<testing::Oracle>,
+                   testing::Watched<MapEngine>) {
     // docs/golden_traces.md, trace 3e (b).
     TestType venue{golden_config(VenueConfig{.start_in_auction = true})};
     const std::vector<Step> steps{
@@ -1398,7 +1409,8 @@ TEMPLATE_TEST_CASE("golden: trace 3e, every SubmitLimit reject (pre-open)",
 
 TEMPLATE_TEST_CASE(
     "golden: trace 3e, every SubmitLimit reject (strictly increasing)",
-    "[golden]", testing::Oracle, MapEngine) {
+    "[golden]", testing::Watched<testing::Oracle>,
+    testing::Watched<MapEngine>) {
     // docs/golden_traces.md, trace 3e (c).
     TestType venue{
         golden_config(VenueConfig{.id_policy = IdPolicy::StrictlyIncreasing})};
@@ -1438,7 +1450,8 @@ TEMPLATE_TEST_CASE(
 }
 
 TEMPLATE_TEST_CASE("golden: trace 4, a replace that can trade", "[golden]",
-                   testing::Oracle, MapEngine) {
+                   testing::Watched<testing::Oracle>,
+                   testing::Watched<MapEngine>) {
     // docs/golden_traces.md, trace 4. The default VenueConfig.
     TestType venue{golden_config()};
     const std::vector<Step> steps{

@@ -1,17 +1,16 @@
 // Tests for the state text (docs/SPEC.md §8.3). S1: the empty venue.
 // S2 is in test_golden.cpp: texts written by hand from the golden traces.
 // S3: the differential test, the oracle against the engine after each
-// command. S4: the append contract. S5: the text has no ID state.
+// command, with the ledger and the feed book. S4: the append contract. S5: the
+// text has no ID state.
 #include <algorithm>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <catch2/generators/catch_generators.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <variant>
 #include <venue_core/canonical.hpp>
 #include <venue_core/engine.hpp>
@@ -22,10 +21,12 @@
 #include "command_stream.hpp"
 #include "golden_support.hpp"
 #include "oracle.hpp"
+#include "stream_check.hpp"
 
 using namespace venue_core;
 using venue_core::testing::CommandStream;
 using venue_core::testing::Oracle;
+using venue_core::testing::StreamCheck;
 
 namespace {
 
@@ -116,6 +117,7 @@ void run_differential(const VenueConfig& config, std::uint64_t seed,
     CommandStream stream{seed};
     EventDigest oracle_digest;
     EventDigest engine_digest;
+    StreamCheck contract;
     for (int i = 0; i < commands_per_seed; ++i) {
         const VenueCommand command = stream.next();
         std::string line;
@@ -124,7 +126,12 @@ void run_differential(const VenueConfig& config, std::uint64_t seed,
 
         const ProcessResult expected = oracle.process(command);
         const ProcessResult actual = engine.process(command);
-        check_same(expected, actual, state_of(oracle), state_of(engine));
+        const std::string engine_state = state_of(engine);
+        check_same(expected, actual, state_of(oracle), engine_state);
+        // The contract checkers find a bug that the two venues share.
+        const std::string fault = contract.add(actual, engine_state);
+        INFO("contract: " << fault);
+        REQUIRE(fault.empty());
         coverage.count(expected);
         coverage.states_with_orders += engine.live_orders() > 0 ? 1U : 0U;
         oracle_digest.add(expected);
@@ -164,6 +171,16 @@ void check_coverage(const Coverage& c, bool continuous) {
     check_at_least("states with orders", c.states_with_orders, c.commands / 2);
 }
 
+// One test case for each configuration, so that CTest runs them in
+// parallel and each one stays far below the timeout.
+void run_config(const VenueConfig& config) {
+    Coverage coverage;
+    for (std::uint64_t seed = 1; seed <= seeds; ++seed) {
+        run_differential(config, seed, coverage);
+    }
+    check_coverage(coverage, !config.start_in_auction);
+}
+
 }  // namespace
 
 // ---- S1: the empty venue gives only the two header lines (SPEC §8.3).
@@ -180,24 +197,29 @@ TEMPLATE_TEST_CASE("state: an empty venue gives only the header", "[state]",
 
 // ---- S3: the differential test. Each configuration: 30 seeds x 500
 // commands. The oracle and the engine share only the types, the messages and
-// the text functions.
+// the text functions. Each command also runs the ledger and the feed book.
 
-TEST_CASE("state: the engine and the oracle give the same text", "[state]") {
-    const auto [name, config] = GENERATE(
-        std::pair{"continuous, session_unique", VenueConfig{}},
-        std::pair{"continuous, strictly_increasing",
-                  VenueConfig{.id_policy = IdPolicy::StrictlyIncreasing}},
-        std::pair{"pre-open, session_unique",
-                  VenueConfig{.start_in_auction = true}},
-        std::pair{"pre-open, strictly_increasing",
-                  VenueConfig{.id_policy = IdPolicy::StrictlyIncreasing,
-                              .start_in_auction = true}});
-    INFO(name);
-    Coverage coverage;
-    for (std::uint64_t seed = 1; seed <= seeds; ++seed) {
-        run_differential(config, seed, coverage);
-    }
-    check_coverage(coverage, !config.start_in_auction);
+TEST_CASE(
+    "state: engine = oracle in continuous trading with session_unique IDs",
+    "[state]") {
+    run_config(VenueConfig{});
+}
+
+TEST_CASE(
+    "state: engine = oracle in continuous trading with strictly_increasing IDs",
+    "[state]") {
+    run_config(VenueConfig{.id_policy = IdPolicy::StrictlyIncreasing});
+}
+
+TEST_CASE("state: engine = oracle in pre-open with session_unique IDs",
+          "[state]") {
+    run_config(VenueConfig{.start_in_auction = true});
+}
+
+TEST_CASE("state: engine = oracle in pre-open with strictly_increasing IDs",
+          "[state]") {
+    run_config(VenueConfig{.id_policy = IdPolicy::StrictlyIncreasing,
+                           .start_in_auction = true});
 }
 
 // ---- S4: canonical_state appends. It does not clear the text, and it does

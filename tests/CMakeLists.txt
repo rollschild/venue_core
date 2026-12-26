@@ -9,11 +9,15 @@ add_executable(
     test_engine.cpp
     test_golden.cpp
     parser_model.cpp
+    ledger.cpp
+    public_feed_book.cpp
+    stream_check.cpp
     test_parser.cpp
     test_canonical.cpp
     test_state.cpp
     test_lines.cpp
     test_replay.cpp
+    test_contract.cpp
 )
 target_link_libraries(
     venue_core_tests

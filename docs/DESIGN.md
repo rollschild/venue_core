@@ -190,7 +190,55 @@ The tests check these properties:
 
 ### 3.7 Ph5 scope
 
-- Ph5: SPEC §8, the parser, the event and state text, the digests, `venue_tools`, then the public-feed rebuild and the event ledger (§4, later).
+- Ph5: SPEC §8, the parser, the event and state text, the digests, `venue_tools`, then the public-feed rebuild and the event ledger (§4).
 - Ph6: parser errors with more detail, `\r\n`, the fuzz target.
 - Ph10: the snapshot (state text + ID state).
 - Ph5 exit: the same log gives the same digests twice; the ledger is clean on the golden traces.
+
+## 4. Contract checkers (Ph5)
+
+### 4.1 Purpose
+
+The oracle and the engine come from the same SPEC. A misreading of the SPEC can go into both, and then the differential test passes. The two checkers read only the event stream and check the contract itself. They are test code in `tests/`, and they share only the message types with the product.
+
+### 4.2 Interface
+
+| File                   | Function                                   | Contract                                                                                      |
+| ---------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `ledger.hpp`           | `EventLedger::add(result)`                 | Checks the events of one command. Returns an empty string, or the first fault with its venue sequence. |
+| `public_feed_book.hpp` | `PublicFeedBook::apply(events)`            | Applies the public events and skips the private events. Returns an empty string, or the first fault. |
+| `public_feed_book.hpp` | `PublicFeedBook::append_book(out)`         | Appends the book as `L` lines and `O <id> <leaves>` lines, front to back.                     |
+| `stream_check.hpp`     | `book_view(state_text)`                    | The part of the state text that a public feed can know.                                       |
+| `stream_check.hpp`     | `StreamCheck::add(result, state_text)`     | Runs the ledger and the feed book, then compares the feed book with `book_view(state_text)`.  |
+| `stream_check.hpp`     | `Watched<Venue>`                           | A venue whose `process()` runs a `StreamCheck` and stops the test at the first fault.         |
+
+- D9 (b): the feed book compares L3, with the queue order, not only L2. SPEC §6.1 fixes the queue rules, so a public client can know each queue position. This is a deviation from the blueprint (L2 only).
+- D10 (a): the ledger checks the rules in §4.3 only. It does not check the order of all events of a command (SPEC §6.2). Such a check must match orders, and then it can share a misreading with the oracle.
+
+### 4.3 Rules
+
+The ledger:
+
+- Venue sequences are consecutive from 1 across both channels. Match IDs are consecutive from 1. The type of each event agrees with its channel.
+- A rejected command makes one private reject event and no other event. An accepted command makes no reject event.
+- `ACCEPT` and `REPLACED` are the first event of their command. An ID is accepted one time only.
+- A fill group has 4 events: PRV maker, PRV taker, PUB `EXEC`, PUB `TRADE`. All 4 have the same match ID and quantity. The price is the maker price and inside the limit of the taker. The aggressor is the side of the taker.
+- `EXEC` leaves = leaves − fill. `CANCELED` removes all the leaves. `REDUCED`: new leaves = new total − filled, removed = old leaves − new leaves. `REPLACED`: the new order keeps the side and the filled quantity.
+- Each public quantity agrees with the private quantity of the same order in the same command.
+- After each command, an order with a private event in the command is live if and only if it is in the public book.
+
+The feed book:
+
+- `ADD` puts the order at the back of its queue. `REPLACE` removes the old order and puts the new order at the back. `EXEC` and `CANCEL` keep the place.
+- A full `EXEC` removes the order. A `CANCEL` of all the quantity is a fault: it must be a `DELETE`.
+- An event for an order that is not in the book is a fault. `TRADE` and `CROSS` do not change the book.
+
+The two books need no compare with each other. The ledger rules make the leaves of the feed book equal to the leaves of the ledger after each command.
+
+### 4.4 Where they run
+
+| Test                                  | Checkers                                                          |
+| ------------------------------------- | ----------------------------------------------------------------- |
+| S3, 4 configurations × 30 seeds × 500 | `StreamCheck` after each command of the engine                    |
+| The 13 golden traces                  | `Watched<Oracle>` and `Watched<MapEngine>`, after each command    |
+| `test_contract.cpp` (C1 to C5)        | One planted fault for each rule. Each fault must name its rule.   |

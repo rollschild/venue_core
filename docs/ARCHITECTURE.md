@@ -17,7 +17,7 @@ This file holds only diagrams. `SPEC.md` gives the behavior. `DESIGN.md` gives t
 |---|---|
 | 5-minute pitch | L0, L1, F1 |
 | 20-minute deep dive | L0, L1, L1.1, L2.1, L3.1, L3.3, F1, F2, F4 |
-| 45-minute system design | L0 to L3.5 in order, then F1 to F5 (F4.1 to F4.3 with F4, F5.1 to F5.4 with F5) |
+| 45-minute system design | L0 to L3.5 in order, then F1 to F5 (F4.1 to F4.4 with F4, F5.1 to F5.4 with F5) |
 
 ## L0. Context
 
@@ -47,13 +47,13 @@ The venue in its world. Commands come in on one path. Events go out on two chann
 A command goes down the hot path in one thread. Ph5 adds the text paths around the engine.
 
 ```text
- ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
- ┆ apps/venue_tools [Ph5]   gen: write a seeded command log   replay: log ─→ digests        ┆
- └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
-   text log ──→ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
-                ┆ parser.hpp [Ph5]                         ┆
-                ┆ for_each_line ─→ parse_command           ┆
-                └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┬┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+ ┌──────────────────────────────────────────────────────────────────────────────────────────┐
+ │ apps/venue_tools         gen: write a seeded command log   replay: log ─→ digests        │
+ └──────────────────────────────────────────────────────────────────────────────────────────┘
+   text log ──→ ┌──────────────────────────────────────────┐
+                │ parser.hpp                               │
+                │ for_each_line ─→ parse_command           │
+                └────────────────────┬─────────────────────┘
                                      │ VenueCommand (messages.hpp: 5 commands)
                                      ↓
  ╔═════════════════════════════════════════════════════════════════════════════════════════╗
@@ -76,21 +76,21 @@ A command goes down the hot path in one thread. Ph5 adds the text paths around t
 Each source and its path into the engine. Only tools, tests and recovery use text. The engine takes a `VenueCommand`, never text.
 
 ```text
- ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
- ┆ command log file [Ph5]           ┆──── venue_tools replay reads it ──────────┐
- └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘                                           │
- ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐                                           │
- ┆ parser tests [Ph5]               ┆──── text lines in the test ───────────────┤
- └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘                                           │
+ ┌──────────────────────────────────┐
+ │ command log file                 │──── venue_tools replay reads it ──────────┐
+ └──────────────────────────────────┘                                           │
+ ┌──────────────────────────────────┐                                           │
+ │ parser tests                     │──── text lines in the test ───────────────┤
+ └──────────────────────────────────┘                                           │
  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐                                           │
  ┆ libFuzzer [Ph6]                  ┆──── random bytes as a line ───────────────┤
  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘                                           │
  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐                                           │
  ┆ journal recovery [Ph10]          ┆──── record: length, CRC-32C, line ────────┤
  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘                                           ↓
-                                                             ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
-                                                             ┆ for_each_line → parse_command [Ph5] ┆
-                                                             └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┬┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+                                                             ┌─────────────────────────────────────┐
+                                                             │ for_each_line → parse_command       │
+                                                             └──────────────────┬──────────────────┘
                                                                                 │ VenueCommand
                                                                                 ↓
  ┌──────────────────────────────────┐                                 ╔══════════════════════╗
@@ -102,7 +102,7 @@ Each source and its path into the engine. Only tools, tests and recovery use tex
                                      the hot path: binary in, no text, no parse
 ```
 
-## L1.2. Ph5 components: who calls whom [Ph5]
+## L1.2. Ph5 components: who calls whom
 
 Replay is the hub. The parser, the engine, the text functions and the hash do not call each other.
 
@@ -113,15 +113,15 @@ Replay is the hub. The parser, the engine, the text functions and the hash do no
  └─────────┬────────────────────────────────────────────────────────┬────────────────────────────┘
            │ next()                                                 │ replay_log(bytes) returns expected<ReplayResult, ReplayError>
            ↓                                                        ↓
- ┌────────────────────────┐                    ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
- │ CommandStream (tests/) │                    ┆ replay: replay.hpp, replay.cpp  [Ph5]        ┆
- │ seeded VenueCommands   │                    ┆ the only box that calls all the boxes below  ┆
- └───────────┬────────────┘                    └┄┄┄┬┄┄┄┄┄┄┄┄┄┄┄┄┄┬┄┄┄┄┄┄┄┄┄┄┄┄┄┬┄┄┄┄┄┄┄┄┄┄┬┄┄┄┘
+ ┌────────────────────────┐                    ┌──────────────────────────────────────────────┐
+ │ CommandStream (tests/) │                    │ replay: replay.hpp, replay.cpp               │
+ │ seeded VenueCommands   │                    │ the only box that calls all the boxes below  │
+ └───────────┬────────────┘                    └───┬─────────────┬─────────────┬──────────┬───┘
              │ VenueCommand                        │ 1           │ 2           │ 3        │ 4
              ↓                                     ↓             ↓             ↓          ↓
  ┌────────────────────────┐   ┌─────────────────────────┐ ┌─────────────┐ ┌───────────┐ ┌─────────┐
  │ format_command         │   │ parser                  │ │ Engine      │ │ canonical │ │ fnv1a64 │
- │ (in parser) → text     │   │ for_each_line  [Ph5]    │ │ process     │ │ append_   │ │         │
+ │ (in parser) → text     │   │ for_each_line           │ │ process     │ │ append_   │ │         │
  │ "N,1,1,S,96,19,IOC\n"  │   │ parse_command           │ │ canonical_  │ │ event     │ │         │
  └────────────────────────┘   └─────────────────────────┘ │ state       │ │           │ │         │
                                                           └──────┬──────┘ └─────┬─────┘ └─────────┘
@@ -313,7 +313,7 @@ The locator finds a live order by ID in O(1) average. It points into the books. 
  reserve(expected_live_orders) at startup. rehashes() stays 0 after startup.
 ```
 
-## L3.4. Text formats [Ph5]
+## L3.4. Text formats
 
 The three texts of SPEC §8. Each value has one spelling, so equal states give equal bytes.
 
@@ -471,12 +471,12 @@ How the tests prove the engine correct. The oracle and the engine share only the
  │ test_golden.cpp: each trace × {Oracle, MapEngine} × {reserve 2^16, 0}      │
  │ check_audit() after each command                                           │
  └────────────────────────────────────────────────────────────────────────────┘
- ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐ ┌┄┄┄┄┄┄┄┄┄┄┐
- ┆ event ledger    ┆ ┆ PublicFeedBook ┆ ┆ digests         ┆ ┆ differential    ┆ ┆ fuzz     ┆
- ┆ event contract  ┆ ┆ PUB events ─→  ┆ ┆ same log twice, ┆ ┆ random logs:    ┆ ┆ parser,  ┆
- ┆ on each stream  ┆ ┆ L2 book        ┆ ┆ same digests    ┆ ┆ oracle = engine ┆ ┆ engines  ┆
- ┆ [Ph5]           ┆ ┆ [Ph5]          ┆ ┆ [Ph5]           ┆ ┆ [Ph7]           ┆ ┆ [Ph6]    ┆
- └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┘
+ ┌─────────────────┐ ┌────────────────┐ ┌─────────────────┐ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐ ┌┄┄┄┄┄┄┄┄┄┄┐
+ │ event ledger    │ │ PublicFeedBook │ │ digests         │ ┆ differential    ┆ ┆ fuzz     ┆
+ │ event contract  │ │ PUB events ─→  │ │ same log twice, │ ┆ random logs:    ┆ ┆ parser,  ┆
+ │ on each stream  │ │ L2 book        │ │ same digests    │ ┆ oracle = engine ┆ ┆ engines  ┆
+ │                 │ │                │ │                 │ ┆ [Ph7]           ┆ ┆ [Ph6]    ┆
+ └─────────────────┘ └────────────────┘ └─────────────────┘ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┘
 ```
 
 ## F4.1. Parser verification
@@ -558,7 +558,39 @@ Two independent checks of the state text. The oracle finds a bug in the engine. 
  shared append_state_header           NOT caught    caught
 ```
 
-## F5. Replay and digests [Ph5]
+### F4.4. Contract checkers
+
+The differential test finds a bug in one venue. The checkers find a bug that both venues share: they check the SPEC, not an agreement.
+
+```text
+                         one command
+                             │
+              ┌──────────────┴──────────────┐
+              ↓                             ↓
+       ┌─────────────┐               ┌─────────────┐
+       │ Oracle      │               │ MapEngine   │
+       └──────┬──────┘               └──────┬──────┘
+              │ events                      │ events, state text
+              └───────→ equal? ←────────────┤                 S3: a bug in ONE venue
+                                            │
+                     ┌──────────────────────┴───────────────────────┐
+                     ↓ all events                                   ↓ PUB events only
+        ┌─────────────────────────────────┐          ┌─────────────────────────────────┐
+        │ EventLedger         ledger.hpp  │          │ PublicFeedBook                  │
+        │ sequences, match IDs, channels  │          │ ADD → back of the queue         │
+        │ fill group: 4 events, 1 match   │          │ EXEC, CANCEL → keep the place   │
+        │ leaves, removed, filled         │          │ REPLACE → back of the queue     │
+        │ live = in the public book       │          │ full EXEC → remove              │
+        └────────────────┬────────────────┘          └────────────────┬────────────────┘
+                         │ "" or the first fault                      │ L3 book, queue order
+                         ↓                                            ↓
+                 a bug in BOTH venues                  = book_view(state text) of the engine?
+
+ StreamCheck runs both after each command:  S3 (4 configs × 30 seeds × 500)  and  Watched<Venue> in the 13 golden traces
+ proof: the same IOC bug in engine AND oracle → S3 without the checkers passes; with them: "CANCELED qty 10 != leaves 8"
+```
+
+## F5. Replay and digests
 
 One log gives two digests. The same log must give the same digests on each run and on each engine.
 
@@ -570,9 +602,9 @@ One log gives two digests. The same log must give the same digests on each run a
  └────────────┬─────────────┘
               │ read one time into buf                     replay ◆── buf
               ↓
- ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
- ┆ for_each_line [Ph5]      ┆  memchr finds each '\n'
- └┄┄┄┄┄┄┄┄┄┄┄┄┬┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+ ┌──────────────────────────┐
+ │ for_each_line            │  memchr finds each '\n'
+ └────────────┬─────────────┘
               │ string_view line, without '\n'             line ○── buf (no copy)
               ↓
  ┌──────────────────────────┐
@@ -682,12 +714,12 @@ A digest alone proves nothing. Each reference proves one property, and each miss
                                                   │ compared to
        ┌──────────────────┬──────────────────┬────┴─────────────┬──────────────────┬──────────────────┐
        ↓                  ↓                  ↓                  ↓                  ↓                  ↓
- ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐  ┌───────────────┐  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
- ┆ the same log, ┆  ┆ the same log, ┆  ┆ a stored      ┆  ┆ another book  ┆  │ the oracle    │  ┆ restart from  ┆
- ┆ run 2, in the ┆  ┆ run 2, a new  ┆  ┆ golden digest ┆  ┆ variant on    ┆  │ (state text   │  ┆ snapshot +    ┆
- ┆ same process  ┆  ┆ process       ┆  ┆ in the tests  ┆  ┆ the same log  ┆  │ per command)  │  ┆ journal       ┆
- ┆ [Ph5, next]   ┆  ┆ [Ph5 exit]    ┆  ┆ [Ph5, next]   ┆  ┆ [Ph9]         ┆  │ [done: S3]    │  ┆ [Ph10]        ┆
- └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘  └───────────────┘  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+ ┌───────────────┐  ┌───────────────┐  ┌───────────────┐  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐  ┌───────────────┐  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
+ │ the same log, │  │ the same log, │  │ a stored      │  ┆ another book  ┆  │ the oracle    │  ┆ restart from  ┆
+ │ run 2, in the │  │ run 2, a new  │  │ golden digest │  ┆ variant on    ┆  │ (state text   │  ┆ snapshot +    ┆
+ │ same process  │  │ process       │  │ in the tests  │  ┆ the same log  ┆  │ per command)  │  ┆ journal       ┆
+ │ [done: R1]    │  │ [done: R6]    │  │ [done: R3]    │  ┆ [Ph9]         ┆  │ [done: S3]    │  ┆ [Ph10]        ┆
+ └───────────────┘  └───────────────┘  └───────────────┘  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘  └───────────────┘  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
    determinism        determinism with   no change since    the variant =      correct logic      recovery gives
                       new addresses      the commit         the baseline                          the same state
 ```
