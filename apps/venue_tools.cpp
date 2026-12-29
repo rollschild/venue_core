@@ -77,10 +77,13 @@ std::optional<std::string> read_file(const char* path) {
     return bytes;
 }
 
+// Write the file and close it. The stream keeps the last bytes in a buffer.
+// Thus a full disk can show the error only at the close (R-096).
 bool write_file(const char* path, std::string_view text) {
     std::ofstream out(path, std::ios::binary);
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    return static_cast<bool>(out);
+    out.close();
+    return !out.fail();
 }
 
 void write_error(std::string_view first, std::string_view second) {
@@ -89,6 +92,16 @@ void write_error(std::string_view first, std::string_view second) {
     message += second;
     message += '\n';
     static_cast<void>(write_all(stderr, message));
+}
+
+// Write the text to stdout and flush it. The flush shows the error of a
+// write that stays in the buffer (R-096).
+bool write_stdout(std::string_view text) {
+    if (write_all(stdout, text) && std::fflush(stdout) == 0) {
+        return true;
+    }
+    write_error("cannot write to stdout", "");
+    return false;
 }
 
 // Named fields, so that the seed and the count cannot change places.
@@ -104,13 +117,13 @@ int gen(const GenRequest& request) {
         format_command(out, stream.next());
         out += '\n';
         if (out.size() >= write_chunk) {
-            if (!write_all(stdout, out)) {
+            if (!write_stdout(out)) {
                 return exit_bad_input;
             }
             out.clear();
         }
     }
-    return write_all(stdout, out) ? EXIT_SUCCESS : exit_bad_input;
+    return write_stdout(out) ? EXIT_SUCCESS : exit_bad_input;
 }
 
 // The paths of a replay. events and state are null if the texts are not
@@ -160,7 +173,7 @@ int replay(const ReplayRequest& request) {
     out += " state_digest=";
     append_hex64(out, result->state_digest);
     out += '\n';
-    return write_all(stdout, out) ? EXIT_SUCCESS : exit_bad_input;
+    return write_stdout(out) ? EXIT_SUCCESS : exit_bad_input;
 }
 
 }  // namespace

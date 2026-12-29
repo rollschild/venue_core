@@ -67,8 +67,8 @@ std::string PublicFeedBook::add(OrderId id, Side side, Price price,
     return {};
 }
 
-void PublicFeedBook::remove(OrderId id) {
-    const auto it = orders_.find(id);
+void PublicFeedBook::remove(Orders::iterator it) {
+    const OrderId id = it->first;
     const Resting& order = it->second;
     const auto erase_from = [&](auto& levels) {
         const auto level = levels.find(order.price);
@@ -136,15 +136,16 @@ std::string PublicFeedBook::take(OrderId id, std::uint64_t removed, bool fill) {
     if (!fill) {
         return "order " + id_text(id) + ": CANCEL removes all, expected DELETE";
     }
-    remove(id);
+    remove(it);
     return {};
 }
 
 std::string PublicFeedBook::erase(OrderId id) {
-    if (!orders_.contains(id)) {
+    const auto it = orders_.find(id);
+    if (it == orders_.end()) {
         return "order " + id_text(id) + " is not in the book";
     }
-    remove(id);
+    remove(it);
     return {};
 }
 
@@ -154,7 +155,7 @@ std::string PublicFeedBook::replace(const PublicOrderReplaced& e) {
         return "order " + id_text(e.old_order_id) + " is not in the book";
     }
     const Side side = it->second.side;
-    remove(e.old_order_id);
+    remove(it);
     return add(e.new_order_id, side, e.price, e.quantity);
 }
 

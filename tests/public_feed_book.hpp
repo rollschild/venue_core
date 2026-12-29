@@ -53,9 +53,11 @@ class PublicFeedBook {
     std::string replace(const PublicOrderReplaced& e);
     // True if the order is the front order of the best level of its side.
     [[nodiscard]] bool at_front(OrderId id, Side side) const;
-    void remove(OrderId id);
+    using Orders = std::unordered_map<OrderId, Resting, OrderIdHash>;
+    // Remove the order at it. it must not be end().
+    void remove(Orders::iterator it);
 
-    std::unordered_map<OrderId, Resting, OrderIdHash> orders_;
+    Orders orders_;
     std::map<Price, Queue, std::greater<>> bids_;  // best (highest) first
     std::map<Price, Queue> asks_;                  // best (lowest) first
 };
