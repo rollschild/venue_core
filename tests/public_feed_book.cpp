@@ -116,6 +116,12 @@ std::string PublicFeedBook::take(OrderId id, std::uint64_t removed, bool fill) {
     if (it == orders_.end()) {
         return "order " + id_text(id) + " is not in the book";
     }
+    // SPEC §6.1: a taker trades with the best price first, and at one price
+    // with the front of the queue first.
+    if (fill && !at_front(id, it->second.side)) {
+        return "order " + id_text(id) +
+               ": EXEC is not on the front order of the best level";
+    }
     std::uint64_t& quantity = it->second.quantity.value;
     if (removed == 0 || removed > quantity) {
         return "order " + id_text(id) + ": removes " + std::to_string(removed) +
@@ -150,6 +156,13 @@ std::string PublicFeedBook::replace(const PublicOrderReplaced& e) {
     const Side side = it->second.side;
     remove(e.old_order_id);
     return add(e.new_order_id, side, e.price, e.quantity);
+}
+
+bool PublicFeedBook::at_front(OrderId id, Side side) const {
+    const auto front_is_id = [id](const auto& levels) {
+        return !levels.empty() && levels.begin()->second.front() == id;
+    };
+    return side == Side::Buy ? front_is_id(bids_) : front_is_id(asks_);
 }
 
 void PublicFeedBook::append_book(std::string& out) const {

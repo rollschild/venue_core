@@ -1,7 +1,9 @@
 // A market-data client for the tests (docs/DESIGN.md §4, D9). It reads only
 // the public events, and rebuilds the book order by order. It keeps the queue
 // order of SPEC §6.1: a new or replaced order goes to the back, a fill or a
-// reduce keeps the place. It has no code of the engine or of the oracle.
+// reduce keeps the place. An EXEC must hit the front order of the best level
+// of its side (price-time priority). It has no code of the engine or of the
+// oracle.
 #ifndef VENUE_CORE_TESTS_PUBLIC_FEED_BOOK_HPP
 #define VENUE_CORE_TESTS_PUBLIC_FEED_BOOK_HPP
 
@@ -49,6 +51,8 @@ class PublicFeedBook {
     std::string take(OrderId id, std::uint64_t removed, bool fill);
     std::string erase(OrderId id);
     std::string replace(const PublicOrderReplaced& e);
+    // True if the order is the front order of the best level of its side.
+    [[nodiscard]] bool at_front(OrderId id, Side side) const;
     void remove(OrderId id);
 
     std::unordered_map<OrderId, Resting, OrderIdHash> orders_;

@@ -581,6 +581,7 @@ The differential test finds a bug in one venue. The checkers find a bug that bot
         │ fill group: 4 events, 1 match   │          │ EXEC, CANCEL → keep the place   │
         │ leaves, removed, filled         │          │ REPLACE → back of the queue     │
         │ live = in the public book       │          │ full EXEC → remove              │
+        │                                 │          │ EXEC → front of the best level  │
         └────────────────┬────────────────┘          └────────────────┬────────────────┘
                          │ "" or the first fault                      │ L3 book, queue order
                          ↓                                            ↓
@@ -588,6 +589,7 @@ The differential test finds a bug in one venue. The checkers find a bug that bot
 
  StreamCheck runs both after each command:  S3 (4 configs × 30 seeds × 500)  and  Watched<Venue> in the 13 golden traces
  proof: the same IOC bug in engine AND oracle → S3 without the checkers passes; with them: "CANCELED qty 10 != leaves 8"
+ proof: a last-first queue in engine AND oracle → S3 without the front check passes; with it: "EXEC is not on the front order of the best level"
 ```
 
 ## F5. Replay and digests

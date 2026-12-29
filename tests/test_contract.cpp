@@ -1,7 +1,8 @@
 // Tests for the contract checkers (docs/DESIGN.md §4): the event ledger, the
 // public feed book and StreamCheck. C1: a real stream is clean. C2: one bad
 // event for each ledger rule gives that rule's fault. C3: the feed book keeps
-// the queue order. C4: each feed fault. C5: book_view and the book compare.
+// the queue order. C3b: an EXEC hits the front of the best level. C4: each
+// feed fault. C5: book_view and the book compare.
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
@@ -342,8 +343,9 @@ TEST_CASE("contract: the feed book keeps the queue order", "[contract]") {
                                           .quantity = Quantity{1}},
                        }))
                 .empty());
-    // A partial cancel keeps the place. A replace goes to the back. A full
-    // fill removes the order. A TRADE does not change the book.
+    // A partial cancel keeps the place: bids at 100 are 1, 2, 3. A replace
+    // goes to the back: 2, 3, 4. A partial fill of the front keeps the place.
+    // A full fill removes the order. A TRADE does not change the book.
     REQUIRE(
         feed.apply(pub({
                        PublicOrderCanceled{.order_id = OrderId{2},
@@ -352,23 +354,84 @@ TEST_CASE("contract: the feed book keeps the queue order", "[contract]") {
                                            .new_order_id = OrderId{4},
                                            .price = Price{100},
                                            .quantity = Quantity{5}},
-                       PublicOrderExecuted{.order_id = OrderId{3},
+                       PublicOrderExecuted{.order_id = OrderId{2},
                                            .match_id = MatchId{1},
-                                           .quantity = Quantity{7}},
+                                           .quantity = Quantity{1}},
                        PublicTrade{.match_id = MatchId{1},
                                    .price = Price{100},
-                                   .quantity = Quantity{7},
+                                   .quantity = Quantity{1},
                                    .aggressor = Side::Sell},
+                       PublicOrderExecuted{.order_id = OrderId{9},
+                                           .match_id = MatchId{2},
+                                           .quantity = Quantity{1}},
+                       PublicTrade{.match_id = MatchId{2},
+                                   .price = Price{105},
+                                   .quantity = Quantity{1},
+                                   .aggressor = Side::Buy},
                    }))
             .empty());
     CHECK(book_of(feed) ==
-          "L B 100 7 2\n"
-          "O 2 2\n"
-          "O 4 5\n"
-          "L A 105 1 1\n"
-          "O 9 1\n");
-    CHECK(feed.leaves(OrderId{3}) == std::nullopt);
-    CHECK(feed.leaves(OrderId{2}) == Quantity{2});
+          "L B 100 13 3\n"
+          "O 2 1\n"
+          "O 3 7\n"
+          "O 4 5\n");
+    CHECK(feed.leaves(OrderId{9}) == std::nullopt);
+    CHECK(feed.leaves(OrderId{2}) == Quantity{1});
+}
+
+// ---- C3b: an EXEC must hit the front order of the best level (SPEC §6.1).
+
+TEST_CASE("contract: an EXEC off the front of the best level is a fault",
+          "[contract]") {
+    // Bids: 101 [3], 100 [1, 2]. Asks: 105 [5, 6], 106 [7].
+    const auto add = [](std::uint64_t id, Side side, std::int64_t price) {
+        return VenueEvent{PublicAddOrder{.order_id = OrderId{id},
+                                         .side = side,
+                                         .price = Price{price},
+                                         .quantity = Quantity{5}}};
+    };
+    const auto exec = [](std::uint64_t id) {
+        return VenueEvent{PublicOrderExecuted{.order_id = OrderId{id},
+                                              .match_id = MatchId{1},
+                                              .quantity = Quantity{1}}};
+    };
+    const std::vector<VenueEventEnvelope> book =
+        pub({add(1, Side::Buy, 100), add(2, Side::Buy, 100),
+             add(3, Side::Buy, 101), add(5, Side::Sell, 105),
+             add(6, Side::Sell, 105), add(7, Side::Sell, 106)});
+    struct Row {
+        const char* label;
+        std::uint64_t order;
+        std::string_view fault;
+    };
+    const std::vector<Row> rows{
+        {.label = "the front of the best bid", .order = 3, .fault = ""},
+        {.label = "the front of the best ask", .order = 5, .fault = ""},
+        {.label = "a bid on a worse level",
+         .order = 1,
+         .fault = "#1: order 1: EXEC is not on the front order of the best "
+                  "level"},
+        {.label = "a bid behind the front",
+         .order = 2,
+         .fault = "#1: order 2: EXEC is not on the front order of the best "
+                  "level"},
+        {.label = "an ask behind the front",
+         .order = 6,
+         .fault = "#1: order 6: EXEC is not on the front order of the best "
+                  "level"},
+        {.label = "an ask on a worse level",
+         .order = 7,
+         .fault = "#1: order 7: EXEC is not on the front order of the best "
+                  "level"},
+    };
+    for (const Row& row : rows) {
+        INFO(row.label);
+        PublicFeedBook feed;
+        const std::string setup = feed.apply(book);
+        const std::string fault = feed.apply(pub({exec(row.order)}));
+        CHECK(setup.empty());
+        CHECK(fault == row.fault);
+    }
 }
 
 // ---- C4: each feed fault.

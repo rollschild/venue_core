@@ -230,6 +230,7 @@ The ledger:
 The feed book:
 
 - `ADD` puts the order at the back of its queue. `REPLACE` removes the old order and puts the new order at the back. `EXEC` and `CANCEL` keep the place.
+- An `EXEC` hits the front order of the best level of its side. This is price-time priority, and a public client can check it.
 - A full `EXEC` removes the order. A `CANCEL` of all the quantity is a fault: it must be a `DELETE`.
 - An event for an order that is not in the book is a fault. `TRADE` and `CROSS` do not change the book.
 
