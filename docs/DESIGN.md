@@ -253,26 +253,45 @@ The fuzzer makes inputs that the command generator does not make. The oracle and
 
 ### 5.2 Input and properties
 
-Byte 0 of an input selects the configuration. Bit 0 starts the venue in the auction, bit 1 selects `strictly_increasing` IDs, and bit 2 selects a narrow price collar. The fuzz configuration reserves space for 64 live orders, so that each input starts fast. The other bytes are a command log for `for_each_line`.
+Byte 0 of an input selects the configuration. Bit 0 starts the venue in the auction, bit 1 selects `strictly_increasing` IDs, bit 2 selects the price collar [95, 105], and bit 3 selects a maximum quantity of 20. Small ranges put each limit near the values that the fuzzer makes. The fuzz configuration reserves space for 64 live orders, so that each input starts fast. The other bytes are a command log for `for_each_line`.
 
-| Property | Check                                                                                           |
-| -------- | ----------------------------------------------------------------------------------------------- |
-| P1       | The parser and the venues show no sanitizer error.                                              |
-| P2       | For each line that parses: `format_command` gives the line again, without its last `\r`.        |
-| P3       | After each command, the oracle and `MapEngine` give the same events and the same state text.     |
-| P4       | After each command, `StreamCheck` (§4) shows no fault for `MapEngine`.                           |
-| P5       | After the last command, `MapEngine::audit()` is empty.                                           |
+The target sends at most 256 lines of one input to the venues. A line that does not parse goes to no venue. Until Ph8, an `Uncross` goes to no venue that starts in the auction: there the engine stops at an accepted `Uncross` (fail-stop).
 
-A failed property writes the property and the line to stderr, and then calls `abort()`. libFuzzer then keeps the input as a crash file.
+| Property | Check                                                                                               |
+| -------- | --------------------------------------------------------------------------------------------------- |
+| P1       | For each line, `parse_command` and the model parser give the same command or the same error.        |
+| P2       | For each line that parses: `format_command` gives the line again, without its last `\r`.            |
+| P3       | After each command, the oracle and `MapEngine` give the same events and the same state text.         |
+| P4       | After each command, `StreamCheck` (§4) shows no fault for `MapEngine`.                               |
+| P5       | After the last line, `MapEngine::audit()` is empty.                                                  |
+
+A failed property writes the property and the line to stderr, and then calls `abort()`. libFuzzer then keeps the input as a crash file. ASan and UBSan stop the run at each memory error and each undefined operation.
 
 ### 5.3 Files and runs
 
-| File or target                 | Purpose                                                                                       |
-| ------------------------------ | --------------------------------------------------------------------------------------------- |
-| `fuzz/fuzz_venue.cpp`          | The target. It keeps no state from one input to the next.                                     |
-| `fuzz/venue.dict`              | The tokens of SPEC §8.1, so that the fuzzer makes valid lines fast.                            |
-| `tools/make_corpus.py`         | Writes the seed corpus byte for byte. A test compares the corpus in git with its output.       |
-| `fuzz` preset, `fuzz-run`      | Clang with libFuzzer, ASan and UBSan. `fuzz-run` runs the fuzzer for 60 s: the Ph6 exit check. |
-| ctest "fuzz: corpus replay"    | Runs each corpus file one time through the same target, in each build.                         |
+| File or target                                     | Purpose                                                                                         |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `fuzz/fuzz_venue.cpp`                              | The target. It keeps no state from one input to the next.                                       |
+| `fuzz/venue.dict`                                  | The tokens of SPEC §8.1 and the integer limits, so that the fuzzer makes valid lines fast.       |
+| `tools/make_corpus.py`                             | Writes the seed corpus byte for byte: 129 files. The build runs it into `build/<preset>/fuzz/seed`. The seeds are not in git. |
+| `corpus/venue/regress`                             | Each crash file that the fuzzer finds. Put it here after the fix.                                |
+| `fuzz` preset, target `fuzz-run`                   | Clang with libFuzzer, ASan and UBSan. `fuzz-run` runs the fuzzer for 60 s: the Ph6 exit check.   |
+| ctest "fuzz: corpus replay"                        | Runs each seed and regress file one time through the same target, in each build.                 |
 
-Each crash file goes into the corpus. Then the corpus replay keeps it as a regression test.
+libFuzzer writes new inputs into the first directory. Thus `fuzz-run` gives it a work directory in the build tree first, and the seed and regress directories do not change. The script is the only source of the seeds: when the script or `venue_tools` changes, the build writes the seeds again.
+
+### 5.4 Negative controls (2026-12-29)
+
+A fuzzer that finds nothing proves nothing. Thus each control plants one bug, and the fuzzer must find it.
+
+| Planted bug                                         | Seeds alone | `fuzz_venue`                        |
+| --------------------------------------------------- | ----------- | ----------------------------------- |
+| F38: a bare `\r` keeps its `\r`                      | found (P1)  | found in 0.05 s (P1)                |
+| The collar rejects `max_price`                      | not found   | found in 0.6 s and 1.1 s (P3)       |
+| The quantity check rejects `max_order_quantity`     | not found   | not found in 300 s (default limit); found in 11.6 s with bit 3 (P3) |
+
+The third row is the reason for bit 3. A limit of 1,000,000,000 is far from the values that the fuzzer makes.
+
+### 5.5 Cost
+
+The fuzz build runs about 235 inputs each second (60 s run, 2026-12-29). The same inputs take 0.18 ms each without sanitizers. Under ASan at `-O1`, the state texts after each command take 42% of the time, and `StreamCheck` takes 34%.

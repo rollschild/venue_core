@@ -31,6 +31,7 @@ if(PROJECT_IS_TOP_LEVEL)
     include(CTest) # defines BUILD_TESTING (default ON), calls enable_testing()
     if(BUILD_TESTING)
         add_subdirectory(tests)
+        add_subdirectory(fuzz)
     endif()
 endif()
 

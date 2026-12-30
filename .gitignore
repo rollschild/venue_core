@@ -15,3 +15,16 @@ __pycache__/
 
 # Editor / tool caches
 .cache/
+
+# libFuzzer, when it runs outside fuzz-run (no -artifact_prefix)
+crash-*
+leak-*
+timeout-*
+oom-*
+slow-unit-*
+fuzz-*.log
+# A crash file in the corpus is a regression test: keep it.
+!corpus/venue/regress/*
+
+# The build writes the seed corpus (fuzz/CMakeLists.txt, make_corpus.py).
+corpus/venue/seed/

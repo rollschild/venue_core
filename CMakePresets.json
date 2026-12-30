@@ -37,6 +37,16 @@
       }
     },
     {
+      "name": "fuzz",
+      "displayName": "Clang + libFuzzer + ASan + UBSan (docs/DESIGN.md §5)",
+      "inherits": "dev",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang++",
+        "VENUE_FUZZ": "ON",
+        "CMAKE_CXX_FLAGS": "-O1 -D_GLIBCXX_ASSERTIONS -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+      }
+    },
+    {
       "name": "release",
       "displayName": "Optimised with debug info",
       "inherits": "base",
@@ -47,7 +57,8 @@
     { "name": "dev", "configurePreset": "dev" },
     { "name": "asan", "configurePreset": "asan" },
     { "name": "tidy", "configurePreset": "tidy" },
-    { "name": "release", "configurePreset": "release" }
+    { "name": "release", "configurePreset": "release" },
+    { "name": "fuzz", "configurePreset": "fuzz" }
   ],
   "testPresets": [
     {
@@ -58,7 +69,8 @@
     },
     { "name": "dev", "inherits": "base", "configurePreset": "dev" },
     { "name": "asan", "inherits": "base", "configurePreset": "asan" },
-    { "name": "release", "inherits": "base", "configurePreset": "release" }
+    { "name": "release", "inherits": "base", "configurePreset": "release" },
+    { "name": "fuzz", "inherits": "base", "configurePreset": "fuzz" }
   ],
   "workflowPresets": [
     {

@@ -1,6 +1,7 @@
 // The two contract checkers after each command (docs/DESIGN.md §4): the event
-// ledger and the public feed book. Watched<Venue> runs them inside a golden
-// trace. The S3 differential test calls StreamCheck with its state text.
+// ledger and the public feed book. Watched<Venue> (watched.hpp) runs them
+// inside a golden trace. The S3 differential test and the fuzz target call
+// StreamCheck with their state text. No Catch2 here: the fuzz target uses it.
 // The feed book needs no compare with the ledger. The ledger checks each
 // public quantity against its private quantity, and each public event against
 // an order of the same command. Thus the two books are equal after each
@@ -8,8 +9,6 @@
 #ifndef VENUE_CORE_TESTS_STREAM_CHECK_HPP
 #define VENUE_CORE_TESTS_STREAM_CHECK_HPP
 
-#include <catch2/catch_message.hpp>
-#include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -38,42 +37,6 @@ class StreamCheck {
    private:
     EventLedger ledger_;
     PublicFeedBook feed_;
-};
-
-// A venue with a StreamCheck. Each process() call checks the contract and
-// stops the test at the first fault.
-template <class Venue>
-class Watched {
-   public:
-    explicit Watched(const VenueConfig& config = {}) : venue_{config} {}
-
-    [[nodiscard]] ProcessResult process(const VenueCommand& command) {
-        const ProcessResult result = venue_.process(command);
-        std::string state;
-        venue_.canonical_state(state);
-        const std::string fault = check_.add(result, state);
-        INFO("contract: " << fault);
-        REQUIRE(fault.empty());
-        return result;
-    }
-
-    void canonical_state(std::string& out) const {
-        venue_.canonical_state(out);
-    }
-
-    [[nodiscard]] std::size_t live_orders() const noexcept {
-        return venue_.live_orders();
-    }
-
-    [[nodiscard]] std::string audit() const
-        requires requires(const Venue& v) { v.audit(); }
-    {
-        return venue_.audit();
-    }
-
-   private:
-    Venue venue_;
-    StreamCheck check_;
 };
 
 }  // namespace venue_core::testing

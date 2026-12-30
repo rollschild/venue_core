@@ -17,7 +17,7 @@ This file holds only diagrams. `SPEC.md` gives the behavior. `DESIGN.md` gives t
 |---|---|
 | 5-minute pitch | L0, L1, F1 |
 | 20-minute deep dive | L0, L1, L1.1, L2.1, L3.1, L3.3, F1, F2, F4 |
-| 45-minute system design | L0 to L3.5 in order, then F1 to F5 (F4.1 to F4.4 with F4, F5.1 to F5.4 with F5) |
+| 45-minute system design | L0 to L3.5 in order, then F1 to F5 (F4.1 to F4.5 with F4, F5.1 to F5.4 with F5) |
 
 ## L0. Context
 
@@ -82,9 +82,9 @@ Each source and its path into the engine. Only tools, tests and recovery use tex
  ┌──────────────────────────────────┐                                           │
  │ parser tests                     │──── text lines in the test ───────────────┤
  └──────────────────────────────────┘                                           │
- ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐                                           │
- ┆ libFuzzer [Ph6]                  ┆──── random bytes as a line ───────────────┤
- └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘                                           │
+ ┌──────────────────────────────────┐                                           │
+ │ libFuzzer: fuzz_venue            │──── random bytes as a line ───────────────┤
+ └──────────────────────────────────┘                                           │
  ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐                                           │
  ┆ journal recovery [Ph10]          ┆──── record: length, CRC-32C, line ────────┤
  └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘                                           ↓
@@ -472,12 +472,12 @@ How the tests prove the engine correct. The oracle and the engine share only the
  │ test_golden.cpp: each trace × {Oracle, MapEngine} × {reserve 2^16, 0}      │
  │ check_audit() after each command                                           │
  └────────────────────────────────────────────────────────────────────────────┘
- ┌─────────────────┐ ┌────────────────┐ ┌─────────────────┐ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐ ┌┄┄┄┄┄┄┄┄┄┄┐
- │ event ledger    │ │ PublicFeedBook │ │ digests         │ ┆ differential    ┆ ┆ fuzz     ┆
- │ event contract  │ │ PUB events ─→  │ │ same log twice, │ ┆ random logs:    ┆ ┆ parser,  ┆
- │ on each stream  │ │ L2 book        │ │ same digests    │ ┆ oracle = engine ┆ ┆ engines  ┆
- │                 │ │                │ │                 │ ┆ [Ph7]           ┆ ┆ [Ph6]    ┆
- └─────────────────┘ └────────────────┘ └─────────────────┘ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └┄┄┄┄┄┄┄┄┄┄┘
+ ┌─────────────────┐ ┌────────────────┐ ┌─────────────────┐ ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐ ┌──────────┐
+ │ event ledger    │ │ PublicFeedBook │ │ digests         │ ┆ differential    ┆ │ fuzz     │
+ │ event contract  │ │ PUB events ─→  │ │ same log twice, │ ┆ random logs:    ┆ │ P1 to P5 │
+ │ on each stream  │ │ L3 book        │ │ same digests    │ ┆ oracle = engine ┆ │ on each  │
+ │                 │ │                │ │                 │ ┆ [Ph7]           ┆ │ input    │
+ └─────────────────┘ └────────────────┘ └─────────────────┘ └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘ └──────────┘
 ```
 
 ## F4.1. Parser verification
@@ -591,6 +591,39 @@ The differential test finds a bug in one venue. The checkers find a bug that bot
  StreamCheck runs both after each command:  S3 (4 configs × 30 seeds × 500)  and  Watched<Venue> in the 13 golden traces
  proof: the same IOC bug in engine AND oracle → S3 without the checkers passes; with them: "CANCELED qty 10 != leaves 8"
  proof: a last-first queue in engine AND oracle → S3 without the front check passes; with it: "EXEC is not on the front order of the best level"
+```
+
+### F4.5. Fuzz target
+
+One input of `fuzz_venue` (docs/DESIGN.md §5). libFuzzer changes the bytes. The properties decide if the output is correct.
+
+```text
+ input: [config byte][command log bytes]
+     │              │
+     ↓              ↓ for_each_line: at most 256 lines
+ ┌──────────────────┐   one line
+ │ config_of()      │     │
+ │ bit 0 auction    │     ↓
+ │ bit 1 IDs        │ ┌──────────────────────────────────────────────┐
+ │ bit 2 [95, 105]  │ │ P1 parse_command(line) = model_parse(line)   │
+ │ bit 3 qty max 20 │ └─────────────────────┬────────────────────────┘
+ │ 64 live orders   │                       │ an error: the next line, no venue
+ └──────────────────┘                       ↓ command c
+                      ┌──────────────────────────────────────────────┐
+                      │ P2 format_command(c) = line without its \r   │
+                      └─────────────────────┬────────────────────────┘
+                            ┌───────────────┴───────────────┐
+                            ↓                               ↓
+                     ┌─────────────┐                 ┌─────────────┐
+                     │ Oracle      │                 │ MapEngine   │──→ P4 StreamCheck: ledger, feed book, book compare
+                     └──────┬──────┘                 └──────┬──────┘
+                            └──── P3 events and state ──────┘
+                                           │ after the last line
+                                           ↓
+                                   P5 MapEngine::audit() is empty
+
+ a failed property ─→ stderr: property, line, detail ─→ abort() ─→ libFuzzer saves the input
+ seeds (make_corpus.py, at build time) + corpus/venue/regress (git) ─→ ctest "fuzz: corpus replay" in each build
 ```
 
 ## F5. Replay and digests

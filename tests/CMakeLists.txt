@@ -1,17 +1,30 @@
 find_package(Catch2 3 REQUIRED)
 include(Catch) # catch_discover_tests()
 
-add_executable(
-    venue_core_tests
-    test_types.cpp
-    test_messages.cpp
+# The test infrastructure: the oracle, the model parser and the contract
+# checkers. The tests and the fuzz target (fuzz/) use it. No Catch2 in it.
+add_library(
+    venue_core_testing
+    STATIC
     oracle.cpp
-    test_engine.cpp
-    test_golden.cpp
     parser_model.cpp
     ledger.cpp
     public_feed_book.cpp
     stream_check.cpp
+)
+target_include_directories(
+    venue_core_testing
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+target_link_libraries(venue_core_testing PUBLIC venue_core::venue_core)
+venue_core_enable_warnings(venue_core_testing)
+
+add_executable(
+    venue_core_tests
+    test_types.cpp
+    test_messages.cpp
+    test_engine.cpp
+    test_golden.cpp
     test_parser.cpp
     test_canonical.cpp
     test_state.cpp
@@ -21,7 +34,7 @@ add_executable(
 )
 target_link_libraries(
     venue_core_tests
-    PRIVATE venue_core::venue_core Catch2::Catch2WithMain
+    PRIVATE venue_core_testing Catch2::Catch2WithMain
 )
 venue_core_enable_warnings(venue_core_tests)
 

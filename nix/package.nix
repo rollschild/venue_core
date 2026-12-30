@@ -6,6 +6,7 @@
   cmake,
   ninja,
   catch2_3,
+  python3,
 }:
 
 let
@@ -26,6 +27,9 @@ stdenv.mkDerivation (finalAttrs: {
       ../src
       ../apps
       ../tests
+      ../fuzz
+      ../corpus
+      ../tools
       ../.clang-tidy # read only by the `tidy` check in flake.nix
     ];
   };
@@ -40,6 +44,8 @@ stdenv.mkDerivation (finalAttrs: {
 
   # Test-only dependencies, added to the build only when doCheck is true.
   checkInputs = [ catch2_3 ];
+  # Test-only tools that run at build time: tools/make_corpus.py (fuzz/).
+  nativeCheckInputs = [ python3 ];
 
   cmakeFlags = [
     (lib.cmakeBool "CMAKE_COMPILE_WARNING_AS_ERROR" true)

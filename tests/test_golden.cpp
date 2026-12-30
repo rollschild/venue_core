@@ -12,7 +12,7 @@
 
 #include "golden_support.hpp"
 #include "oracle.hpp"
-#include "stream_check.hpp"
+#include "watched.hpp"
 
 using namespace venue_core;
 using namespace venue_core::testing;

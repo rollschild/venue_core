@@ -129,6 +129,18 @@ git commit -m "..."
 git push                        # CI also runs the asan workflow in the dev shell
 ```
 
+## 4.1 Fuzz the parser and the engine
+
+Run the fuzzer after a change to the parser or to the engine (docs/DESIGN.md §5).
+
+```bash
+cmake --preset fuzz                      # Clang + libFuzzer + ASan + UBSan
+cmake --build --preset fuzz --target fuzz-run   # 60 s of fuzzing; no crash file must come
+```
+
+If the fuzzer finds a fault, it writes `build/fuzz/fuzz/crash-<hash>`. Fix the fault. Then copy the file into `corpus/venue/regress/`, so that each build runs it again.
+
+
 ## 5. Dependencies
 
 Where each kind of dependency goes:
