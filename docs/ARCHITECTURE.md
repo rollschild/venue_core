@@ -352,6 +352,7 @@ The three texts of SPEC §8. Each value has one spelling, so equal states give e
 ```text
  ┌──────────────────────────────────────────────────────────────────────────────┐
  │ parse_command(line) noexcept                                                 │
+ │   0  one '\r' at the end     ─→ removed (D11)                                │
  │   1  line.empty()            ─→ empty_line@0                                 │
  │   2  switch (r.type())       ─→ read_submit | read_cancel | read_reduce      │
  │                                 read_replace | read_uncross                  │
@@ -490,7 +491,7 @@ How the tests prove `parse_command` correct. The model parser has a different st
               ┌────────────────────────────┼────────────────────────────┐
               ↓                            ↓                            ↓
  ┌─────────────────────────┐  ┌─────────────────────────┐  ┌─────────────────────────┐
- │ testing::model_parse    │  │ parse_command (product) │  │ SPEC table: 80 rows     │
+ │ testing::model_parse    │  │ parse_command (product) │  │ SPEC table: 88 rows     │
  │ split, then check       │  │ LineReader, one pass    │  │ written by hand         │
  └────────────┬────────────┘  └────────────┬────────────┘  └────────────┬────────────┘
               │                            │                            │

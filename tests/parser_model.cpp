@@ -151,6 +151,10 @@ std::unexpected<ParseError> error(ParseErrc code, std::size_t column) {
 }  // namespace
 
 std::expected<VenueCommand, ParseError> model_parse(std::string_view line) {
+    // D11: the line is all bytes before a last '\r'.
+    if (!line.empty() && line[line.size() - 1] == '\r') {
+        line = line.substr(0, line.size() - 1);
+    }
     if (line.empty()) {
         return error(ParseErrc::EmptyLine, 0);
     }

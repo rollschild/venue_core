@@ -223,7 +223,18 @@ Each line holds one command. One comma separates two fields. There are no spaces
 - Error order (D4): spelling comes before value. If a field is not a valid spelling, the error is `bad_integer`, also when the value is too large. Thus `99999999999999999999x` gives `bad_integer`.
 - The side is `B` or `S`. The time in force is `GTC` or `IOC`. Only capital letters are valid.
 - The parser checks only the syntax. The engine checks the meaning (§3). Thus `N,1,5,B,0,0,GTC` parses, and the engine rejects it with `invalid_price`.
-- A line ends at `\n`. The last line of a file can have no `\n`. Ph6 adds `\r\n`.
+- A line ends at `\n`. The last line of a file can have no `\n`.
+- Line ends (D11): if the line ends with `\r`, the parser removes that one `\r` first. Thus a `\r\n` line end is valid.
+- The parser removes only one `\r`. Each other `\r` is a usual character of the line.
+- A column is a byte offset in the line without the removed `\r`.
+
+| Line (between two `\n`) | Result                     |
+| ------------------------ | -------------------------- |
+| `C,1,2\r`                | `Cancel`                   |
+| `\r`                     | `empty_line`, column 0     |
+| `C,1,2\r\r`              | `bad_integer`, column 4    |
+| `C,1\r,2`                | `bad_integer`, column 2    |
+| `C,1\r`                  | `missing_field`, column 3  |
 
 A line that is not valid gives one error: the first error from left to right. The column is a byte offset from the start of the line.
 

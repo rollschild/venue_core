@@ -97,9 +97,9 @@ inline VenueCommand gen_command(Rng& rng) {
 }
 
 // The bytes that a change can put in a line: the bytes of the protocol, a
-// space, a NUL and 0xFF.
+// space, '\r', a NUL and 0xFF.
 inline constexpr std::string_view mutation_bytes{
-    ",0123456789-+BSGTCIONDRUx \0\xff", 28};
+    ",0123456789-+BSGTCIONDRUx \r\0\xff", 29};
 
 // A valid line with 0 to 3 changes. A change removes a byte, adds a byte,
 // replaces a byte or cuts the line.
@@ -128,6 +128,10 @@ inline std::string gen_line(Rng& rng) {
                 }
                 break;
         }
+    }
+    // D11: one line in four gets the '\r' of a "\r\n" line end.
+    if (below(rng, 4) == 0) {
+        line += '\r';
     }
     return line;
 }

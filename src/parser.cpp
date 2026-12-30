@@ -235,6 +235,11 @@ std::string_view to_string(ParseErrc code) noexcept {
 
 std::expected<VenueCommand, ParseError> parse_command(
     std::string_view line) noexcept {
+    // SPEC §8.1, D11: remove the '\r' of a "\r\n" line end
+    if (line.ends_with('\r')) {
+        line.remove_suffix(1);
+    }
+
     // 1. An empty line: empty_line at column 0.
     if (line.empty()) {
         return std::unexpected(ParseError{.code = ParseErrc::EmptyLine});

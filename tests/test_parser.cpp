@@ -254,8 +254,24 @@ std::vector<Row> spec_table() {
         {"C,\xff,1"sv, err(BadInteger, 2)},
         {"\xff,1"sv, err(UnknownType, 0)},
         {"N\0,1"sv, err(UnknownType, 0)},
-        // Ph6 adds \r\n. Until then, '\r' is a byte of the last field.
-        {"C,1,2\r", err(BadInteger, 4)},
+        // Line ends (D11): one '\r' at the end comes off. Each other '\r'
+        // is a usual byte. A bare '\r' is an empty line (F38).
+        {"C,1,2\r", ok(Cancel{.command_sequence = CommandSequence{1},
+                              .order_id = OrderId{2}})},
+        {"\r", err(EmptyLine, 0)},
+        {"C,1,2\r\r", err(BadInteger, 4)},
+        {"C,1\r,2", err(BadInteger, 2)},
+        {"C,1\r", err(MissingField, 3)},
+        {"\r\r", err(UnknownType, 0)},
+        {"\rC,1,2", err(UnknownType, 0)},
+        {"N,7,1,B,100,5,GTC\r",
+         ok(SubmitLimit{.command_sequence = CommandSequence{7},
+                        .order_id = OrderId{1},
+                        .side = Side::Buy,
+                        .limit_price = Price{100},
+                        .quantity = Quantity{5},
+                        .tif = TimeInForce::Gtc})},
+        {"N,7,1,B,100,5,GTC,\r", err(TrailingCharacters, 17)},
     };
 }
 
@@ -319,6 +335,7 @@ TEST_CASE("parse_command: property 1, parse(format(c)) == c",
 
 TEST_CASE("parse_command: property 2, format(parse(line)) == line",
           "[parser][property]") {
+    // D11: the line without its last '\r'.
     constexpr std::uint64_t seed = 2;
     Rng rng{seed};
     std::string again;
@@ -332,7 +349,11 @@ TEST_CASE("parse_command: property 2, format(parse(line)) == line",
         ++accepted;
         again.clear();
         format_command(again, *parsed);
-        if (again != line) {
+        std::string_view expected{line};
+        if (expected.ends_with('\r')) {
+            expected.remove_suffix(1);
+        }
+        if (again != expected) {
             INFO("seed " << seed << ", run " << run << ", line: \""
                          << printable(line) << "\"");
             CHECK(printable(again) == printable(line));
@@ -348,8 +369,8 @@ TEST_CASE("parse_command: property 2, format(parse(line)) == line",
 // differential test is weak.
 void check_outcomes(std::map<std::string, int>& outcomes) {
     for (const std::string_view name :
-         {"ok", "empty_line", "unknown_type", "missing_field", "bad_integer",
-          "integer_out_of_range", "bad_side", "bad_tif",
+         {"ok", "ok with \\r", "empty_line", "unknown_type", "missing_field",
+          "bad_integer", "integer_out_of_range", "bad_side", "bad_tif",
           "trailing_characters"}) {
         INFO("outcome " << name << ": " << outcomes[std::string{name}]);
         CHECK(outcomes[std::string{name}] >= 100);
@@ -375,6 +396,9 @@ TEST_CASE("parse_command: differential test with the model parser",
             return;
         }
         ++outcomes[actual ? "ok" : std::string{to_string(actual.error().code)}];
+        if (actual && line.ends_with('\r')) {
+            ++outcomes["ok with \\r"];
+        }
     }
     check_outcomes(outcomes);
 }

@@ -142,7 +142,7 @@ Replay proves that the engine is deterministic: the same command log gives the s
 
 | File                    | Member                                        | Contract                                                                                       |
 | ----------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `parser.hpp`            | `parse_command(line)` (`noexcept`)            | SPEC §8.1. Returns the command or the first error. No allocation.                             |
+| `parser.hpp`            | `parse_command(line)` (`noexcept`)            | SPEC §8.1. Removes one `\r` at the end of the line (D11). Returns the command or the first error. No allocation. |
 | `parser.hpp`            | `format_command(out, command)`                | Appends the line of the command, without `\n`. `parse_command` of that line gives the command. |
 | `parser.hpp`            | `for_each_line(buf, f)`                       | Calls `f(line)` for each line of `buf`, without `\n`. Delivers a last line that has no `\n`. A `\n` at the end of `buf` does not start a line. If `f` returns false, it stops (D6). Returns the number of lines given to `f`. |
 | `canonical.hpp`         | `append_event(out, envelope)`                 | Appends the event line of SPEC §8.2, with `\n`.                                                |
@@ -156,6 +156,7 @@ Replay proves that the engine is deterministic: the same command log gives the s
 
 - D6 (a): the callback of `for_each_line` returns `bool`. The stop is part of the contract, and no line runs after an error.
 - D7 (a): the replay loop is in the library. The tests call it in the process. Ph10 recovery and the Round 2 benchmark use it again.
+- D11 (b): `parse_command` removes the `\r` of a `\r\n` line end. All callers then get the same rule: replay, the fuzz target and the Ph10 journal.
 - D8 (a): `replay_log` has an optional sink for the texts. The text in a diff is the text that the digest covers. A second loop in `venue_tools` can drift from the digest.
 
 ### 3.3 Data flow
@@ -184,14 +185,14 @@ All of it is a cold path: replay and tests. `process()` does not call it.
 The tests check these properties:
 
 1. For each command `c`: `parse_command(format_command(c)) == c`.
-2. For each line that `parse_command` accepts: `format_command(parse_command(line)) == line`. (D3 gives one spelling for each integer, SPEC §8.1.)
+2. For each line that `parse_command` accepts: `format_command(parse_command(line))` is the line without its last `\r` (D11). D3 gives one spelling for each integer (SPEC §8.1).
 3. The same log gives the same event digest and state digest on each run.
 4. After each command of each golden trace, the oracle and `MapEngine` give the same state text.
 
 ### 3.7 Ph5 scope
 
 - Ph5: SPEC §8, the parser, the event and state text, the digests, `venue_tools`, then the public-feed rebuild and the event ledger (§4).
-- Ph6: parser errors with more detail, `\r\n`, the fuzz target.
+- Ph6: `\r\n` line ends (D11), the fuzz target and its corpus (§5).
 - Ph10: the snapshot (state text + ID state).
 - Ph5 exit: the same log gives the same digests twice; the ledger is clean on the golden traces.
 
@@ -243,3 +244,35 @@ The two books need no compare with each other. The ledger rules make the leaves 
 | S3, 4 configurations × 30 seeds × 500 | `StreamCheck` after each command of the engine                    |
 | The 13 golden traces                  | `Watched<Oracle>` and `Watched<MapEngine>`, after each command    |
 | `test_contract.cpp` (C1 to C5)        | One planted fault for each rule. Each fault must name its rule.   |
+
+## 5. Fuzz target (Ph6)
+
+### 5.1 Purpose
+
+The fuzzer makes inputs that the command generator does not make. The oracle and the contract checkers decide if the output is correct. Thus the fuzzer finds wrong results, not only crashes.
+
+### 5.2 Input and properties
+
+Byte 0 of an input selects the configuration. Bit 0 starts the venue in the auction, bit 1 selects `strictly_increasing` IDs, and bit 2 selects a narrow price collar. The fuzz configuration reserves space for 64 live orders, so that each input starts fast. The other bytes are a command log for `for_each_line`.
+
+| Property | Check                                                                                           |
+| -------- | ----------------------------------------------------------------------------------------------- |
+| P1       | The parser and the venues show no sanitizer error.                                              |
+| P2       | For each line that parses: `format_command` gives the line again, without its last `\r`.        |
+| P3       | After each command, the oracle and `MapEngine` give the same events and the same state text.     |
+| P4       | After each command, `StreamCheck` (§4) shows no fault for `MapEngine`.                           |
+| P5       | After the last command, `MapEngine::audit()` is empty.                                           |
+
+A failed property writes the property and the line to stderr, and then calls `abort()`. libFuzzer then keeps the input as a crash file.
+
+### 5.3 Files and runs
+
+| File or target                 | Purpose                                                                                       |
+| ------------------------------ | --------------------------------------------------------------------------------------------- |
+| `fuzz/fuzz_venue.cpp`          | The target. It keeps no state from one input to the next.                                     |
+| `fuzz/venue.dict`              | The tokens of SPEC §8.1, so that the fuzzer makes valid lines fast.                            |
+| `tools/make_corpus.py`         | Writes the seed corpus byte for byte. A test compares the corpus in git with its output.       |
+| `fuzz` preset, `fuzz-run`      | Clang with libFuzzer, ASan and UBSan. `fuzz-run` runs the fuzzer for 60 s: the Ph6 exit check. |
+| ctest "fuzz: corpus replay"    | Runs each corpus file one time through the same target, in each build.                         |
+
+Each crash file goes into the corpus. Then the corpus replay keeps it as a regression test.

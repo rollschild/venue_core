@@ -163,10 +163,10 @@ std::vector<ErrorRow> error_rows() {
          .line_number = 1,
          .bad_line = "",
          .code = ParseErrc::EmptyLine},
-        {.label = "a carriage return before the newline",
-         .log = good + "\r\n",
+        {.label = "two carriage returns before the newline (D11)",
+         .log = good + "\r\r\n",
          .line_number = 1,
-         .bad_line = "N,1,1,B,100,5,GTC\r",
+         .bad_line = "N,1,1,B,100,5,GTC\r\r",
          .code = ParseErrc::BadTif},
         {.label = "two bad lines: the first one stops replay",
          .log = good + "\nBOGUS\nN,3,x\n",
@@ -313,6 +313,23 @@ TEST_CASE("replay: a log without its last newline gives the same result",
     REQUIRE(with_newline.has_value());
     REQUIRE(without_newline.has_value());
     check_same(*without_newline, *with_newline);
+}
+
+// D11: a "\r\n" log is the same log. Same pinned digests as "\n".
+TEST_CASE("replay: a CRLF log gives the pinned digests", "[replay]") {
+    std::string crlf;
+    for (const char c : make_log({.seed = 42, .count = 10'000})) {
+        if (c == '\n') {
+            crlf += '\r';
+        }
+        crlf += c;
+    }
+    const auto result = replay_log(crlf);
+    REQUIRE(result.has_value());
+    CHECK(result->commands == 10'000);
+    CHECK(result->events == 30'325);
+    CHECK(result->event_digest == 0x99f3b4b97d08a68aULL);
+    CHECK(result->state_digest == 0x6757c3532a59827fULL);
 }
 
 // ---- R8: the texts (D8). The digests are the hashes of the texts, and the
